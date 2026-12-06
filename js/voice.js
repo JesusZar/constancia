@@ -1,6 +1,37 @@
 // Fase 2 — Voz: grabaciones de 1 minuto, tema del día, lectura mensual,
 // historial y comparación "primera vs más reciente".
 import { ymd, parseYmd } from "./streaks.js";
+import { langCode } from "./vocab.js";
+
+// ---------- Transcripción y fluidez ----------
+const FILLERS = {
+  en: ["um", "uh", "er", "ah", "like", "you know", "i mean", "basically", "actually", "kind of", "sort of"],
+  es: ["eh", "este", "o sea", "pues", "bueno", "como que", "tipo"],
+  fr: ["euh", "ben", "genre", "en fait", "du coup"],
+  pt: ["tipo", "né", "então", "assim"],
+  de: ["äh", "ähm", "also", "halt", "quasi"],
+  it: ["ehm", "cioè", "tipo", "allora"],
+};
+export function speechStats(rec, language) {
+  const text = (rec.transcript || "").toLowerCase();
+  if (!text.trim()) return null;
+  const words = rec.word_count ?? text.split(/\s+/).filter(Boolean).length;
+  const wpm = rec.duration_sec ? Math.round((words / rec.duration_sec) * 60) : 0;
+  const list = FILLERS[langCode(language).slice(0, 2)] || FILLERS.en;
+  let fillers = 0;
+  for (const f of list) {
+    const m = text.match(new RegExp(`(^|[^\\p{L}])${f.replace(/ /g, "\\s+")}(?=$|[^\\p{L}])`, "giu"));
+    if (m) fillers += m.length;
+  }
+  return { words, wpm, fillers };
+}
+const transcribeOn = () => {
+  try {
+    return localStorage.getItem("constancia-transcribe") !== "0";
+  } catch {
+    return true;
+  }
+};
 
 const MAX_SEC = 60;
 const MIN_SEC = 3;
@@ -125,12 +156,7 @@ export function createVoice(ctx) {
   // Datos
   // ---------------------------------------------------------------
   async function load() {
-    const [recs, settings] = await Promise.all([
-      state.store.listRecordings(),
-      state.store.getSettings(),
-    ]);
-    v.recordings = recs;
-    v.settings = settings || {};
+    v.recordings = await state.store.listRecordings();
     refreshUrls();
   }
 
@@ -148,7 +174,6 @@ export function createVoice(ctx) {
     stopRecording(true);
     player.pause();
     v.recordings = [];
-    v.settings = {};
     v.urls = {};
   }
 
@@ -170,7 +195,7 @@ export function createVoice(ctx) {
       toast("Este navegador no permite grabar audio.", 4000);
       return;
     }
-    if (v.mode === "lectura" && !v.settings.reading_text) {
+    if (v.mode === "lectura" && !state.settings.reading_text) {
       openSettings();
       return;
     }
@@ -220,7 +245,7 @@ export function createVoice(ctx) {
       analyser,
       t0: performance.now(),
       kind: v.mode,
-      topic: v.mode === "libre" ? topicFor(ymd()) : (v.settings.reading_text || "").slice(0, 300),
+      topic: v.mode === "libre" ? topicFor(ymd()) : (state.settings.reading_text || "").slice(0, 300),
       levels: Array(METER_BARS).fill(0),
       raf: 0,
       discard: false,
@@ -230,6 +255,11 @@ export function createVoice(ctx) {
     mr.onstop = () => {
       cleanupStream(rec);
       if (rec.discard) {
+        try {
+          rec.recognizer?.abort();
+        } catch {
+          /* nada */
+        }
         v.rec = null;
         ctx.rerender();
         return;
@@ -239,11 +269,72 @@ export function createVoice(ctx) {
       rec.duration = Math.min(rec.duration ?? (performance.now() - rec.t0) / 1000, MAX_SEC);
       Object.assign(rec, { status: "preview", blob, mime, url: URL.createObjectURL(blob) });
       ctx.rerender();
+      finishRecognition(rec).then(() => {
+        if (v.rec === rec && rec.transcript) ctx.rerender();
+      });
     };
 
     mr.start(1000);
+    startRecognition(rec);
     ctx.rerender();
     tick();
+  }
+
+  // Transcripción en vivo con el reconocimiento de voz del sistema (gratis).
+  function startRecognition(rec) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    rec.finals = [];
+    rec.interim = "";
+    if (!SR || !transcribeOn()) return;
+    try {
+      const r = new SR();
+      r.lang = langCode(state.settings?.language);
+      r.continuous = true;
+      r.interimResults = true;
+      r.onresult = (e) => {
+        let interim = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const t = e.results[i][0].transcript;
+          if (e.results[i].isFinal) rec.finals.push(t.trim());
+          else interim += t;
+        }
+        rec.interim = interim.trim();
+        const el = document.getElementById("live-text");
+        if (el) el.textContent = [...rec.finals, rec.interim].join(" ").slice(-220);
+      };
+      // Safari a veces corta el reconocimiento: se reinicia mientras sigas grabando.
+      r.onend = () => {
+        if (v.rec === rec && rec.status === "recording") {
+          try {
+            r.start();
+          } catch {
+            /* sin reconocimiento */
+          }
+        } else {
+          rec.recDone?.();
+        }
+      };
+      r.onerror = () => {};
+      r.start();
+      rec.recognizer = r;
+    } catch {
+      /* sin transcripción */
+    }
+  }
+
+  function finishRecognition(rec) {
+    if (!rec.recognizer) return Promise.resolve();
+    return new Promise((res) => {
+      rec.recDone = res;
+      try {
+        rec.recognizer.stop();
+      } catch {
+        res();
+      }
+      setTimeout(res, 1500);
+    }).then(() => {
+      rec.transcript = [...rec.finals, rec.interim].join(" ").replace(/\s+/g, " ").trim();
+    });
   }
 
   function tick() {
@@ -320,6 +411,8 @@ export function createVoice(ctx) {
         duration_sec: Math.round(rec.duration * 10) / 10,
         blob: rec.blob,
         mime: rec.mime,
+        transcript: rec.transcript ? rec.transcript.slice(0, 5000) : null,
+        word_count: rec.transcript ? rec.transcript.split(/\s+/).filter(Boolean).length : null,
       });
       v.recordings.unshift(row);
       v.urls[row.id] = rec.url; // reproducir el archivo local mientras tanto
@@ -383,8 +476,10 @@ export function createVoice(ctx) {
   const $vform = document.getElementById("voice-form");
 
   function openSettings() {
-    $vform.language.value = v.settings.language || "";
-    $vform.reading_text.value = v.settings.reading_text || "";
+    $vform.language.value = state.settings.language || "";
+    $vform.reading_text.value = state.settings.reading_text || "";
+    $vform.transcribe.checked = transcribeOn();
+    $vform.querySelector(".no-sr").hidden = !!(window.SpeechRecognition || window.webkitSpeechRecognition);
     $dlg.showModal();
   }
 
@@ -396,7 +491,12 @@ export function createVoice(ctx) {
       reading_text: $vform.reading_text.value.trim() || null,
     };
     try {
-      v.settings = { ...v.settings, ...(await state.store.saveSettings(s)) };
+      localStorage.setItem("constancia-transcribe", $vform.transcribe.checked ? "1" : "0");
+    } catch {
+      /* nada */
+    }
+    try {
+      await ctx.saveSettings(s);
       $dlg.close();
       toast("Ajustes guardados");
       ctx.rerender();
@@ -410,7 +510,7 @@ export function createVoice(ctx) {
   // ---------------------------------------------------------------
   function render() {
     const today = ymd();
-    const lang = v.settings.language || "el idioma que aprendes";
+    const lang = state.settings.language || "el idioma que aprendes";
     const todays = v.recordings.filter((r) => r.day === today);
     const thisMonth = monthKey(today);
     const readingDone = v.recordings.some((r) => r.kind === "lectura" && monthKey(r.day) === thisMonth);
@@ -448,7 +548,7 @@ export function createVoice(ctx) {
           <div class="v-sub">Habla en ${esc(lang)} durante 1 minuto.</div>
           ${!locked ? `<button class="link-btn" data-act="v-next-topic">↻ Otro tema</button>` : ""}
         </div>`;
-    } else if (!v.settings.reading_text) {
+    } else if (!state.settings.reading_text) {
       prompt = `
         <div class="v-topic">
           <div class="label">Lectura del mes</div>
@@ -459,7 +559,7 @@ export function createVoice(ctx) {
       prompt = `
         <div class="v-topic">
           <div class="label">Lectura del mes · ${readingDone ? '<span class="ok-text">✔ grabada este mes</span>' : "pendiente este mes"}</div>
-          <div class="v-reading">${esc(v.settings.reading_text)}</div>
+          <div class="v-reading">${esc(state.settings.reading_text)}</div>
           ${!locked ? `<button class="link-btn" data-act="v-settings">Editar texto</button>` : ""}
         </div>`;
     }
@@ -481,6 +581,7 @@ export function createVoice(ctx) {
             recording
               ? `<div class="rec-time" id="rec-time">0:00 / 1:00</div>
                  <div class="meter" id="meter">${"<i></i>".repeat(METER_BARS)}</div>
+                 ${r.recognizer ? `<div class="live-text" id="live-text">Escuchando…</div>` : ""}
                  <button class="link-btn" data-act="v-cancel">Cancelar</button>`
               : `<div class="rec-hint">${
                   countToday
@@ -495,6 +596,12 @@ export function createVoice(ctx) {
         <div class="v-preview">
           <div class="label">Escúchate antes de guardar · ${fmtDur(r.duration)}</div>
           <audio controls src="${r.url}" preload="auto"></audio>
+          ${
+            r.recognizer
+              ? `<div class="transcript">${r.transcript ? esc(r.transcript) : '<span class="muted">Transcribiendo…</span>'}</div>
+                 ${statsLine({ transcript: r.transcript, duration_sec: r.duration })}`
+              : ""
+          }
           <div class="v-actions">
             <button class="btn" data-act="v-discard" ${saving ? "disabled" : ""}>Repetir</button>
             <button class="btn primary" data-act="v-save" ${saving ? "disabled" : ""}>${saving ? "Guardando…" : "Guardar"}</button>
@@ -544,9 +651,19 @@ export function createVoice(ctx) {
         ${playBtn(r.id)}
         <div class="v-row-text">
           <span class="name">${label}</span>
-          <span class="min">${fmtLongYear(r.day)} · ${fmtDur(r.duration_sec)}</span>
+          <span class="min">${fmtLongYear(r.day)} · ${fmtDur(r.duration_sec)}${statsText(r) ? " · " + statsText(r) : ""}</span>
         </div>
       </div>`;
+  }
+
+  function statsText(r) {
+    const st = speechStats(r, state.settings?.language);
+    if (!st) return "";
+    return `${st.wpm} pal/min · ${st.fillers} ${st.fillers === 1 ? "muletilla" : "muletillas"}`;
+  }
+  function statsLine(r) {
+    const t = statsText(r);
+    return t ? `<div class="muted small">${t}</div>` : "";
   }
 
   function playBtn(id) {
@@ -581,7 +698,8 @@ export function createVoice(ctx) {
                 ${playBtn(r.id)}
                 <div class="v-row-text">
                   <span class="name">${esc(fmtShort(r.day))} <span class="badge ${r.kind}">${r.kind === "lectura" ? "Lectura" : "Libre"}</span></span>
-                  <span class="min">${r.topic ? esc(r.topic) : ""}</span>
+                  <span class="min">${statsText(r) || (r.topic ? esc(r.topic) : "")}</span>
+                  ${r.transcript ? `<details class="tr-details"><summary>Ver transcripción</summary><p>${esc(r.transcript)}</p></details>` : ""}
                 </div>
                 <span class="dur">${fmtDur(r.duration_sec)}</span>
                 <button class="icon-btn trash" data-act="v-delete" data-id="${r.id}" aria-label="Borrar audio">${ICON_TRASH}</button>
@@ -633,5 +751,15 @@ export function createVoice(ctx) {
     stopRecording();
   }
 
-  return { load, reset, render, handle, onLeave, refreshUrls };
+  return {
+    load,
+    reset,
+    render,
+    handle,
+    onLeave,
+    refreshUrls,
+    get recordings() {
+      return v.recordings;
+    },
+  };
 }

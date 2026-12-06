@@ -1,5 +1,11 @@
 import { createStore } from "./store.js";
 import { createVoice } from "./voice.js";
+import { createPhysical } from "./physical.js";
+import { createVocab } from "./vocab.js";
+import { weekSummary, achievements, energyInsight, mondayOf } from "./progress.js";
+import { createSync, isNetworkError } from "./sync.js";
+import { exportAll, deliverFile } from "./exporter.js";
+import { pushSupport, currentSubscription, enablePush, disablePush, sendTest } from "./push.js";
 import {
   ymd,
   addDays,
@@ -51,6 +57,10 @@ const state = {
   day: ymd(),
   authMode: "login",
   editingId: null,
+  settings: {},
+  notes: [],
+  offline: false,
+  idiomaTab: "voz",
 };
 
 const $app = document.getElementById("app");
@@ -105,15 +115,53 @@ function toast(msg, ms = 2600) {
 // ---------------------------------------------------------------
 // Voz (fase 2)
 // ---------------------------------------------------------------
-const voice = createVoice({
+// ---------------------------------------------------------------
+// Hoja (diálogo genérico) y ajustes compartidos
+// ---------------------------------------------------------------
+const $sheet = document.getElementById("sheet");
+const $sheetBody = document.getElementById("sheet-body");
+function openSheet(html) {
+  $sheetBody.innerHTML = html;
+  if (!$sheet.open) $sheet.showModal();
+}
+function closeSheet() {
+  if ($sheet.open) $sheet.close();
+}
+$sheet.addEventListener("click", (e) => {
+  if (e.target.closest("[data-sheet='close']")) closeSheet();
+});
+
+async function saveSettings(patch) {
+  const saved = await state.store.saveSettings(patch);
+  state.settings = { ...state.settings, ...patch, ...(saved || {}) };
+  render();
+}
+
+const sync = createSync({
+  getStore: () => state.store,
+  onFlush: (left) => {
+    if (!left && state.offline) {
+      state.offline = false;
+      toast("Conexión recuperada ✔ cambios guardados");
+      render();
+    }
+  },
+});
+
+const modCtx = {
   state,
   toast,
   esc,
   rerender: () => render(),
-  onAudioSaved: (day) => autoCheck("audio", day),
-});
+  openSheet,
+  closeSheet,
+  saveSettings,
+};
+const voice = createVoice({ ...modCtx, onAudioSaved: (day) => autoCheck("audio", day) });
+const physical = createPhysical({ ...modCtx, onPhotoSaved: (day) => autoCheck("foto", day) });
+const vocab = createVocab(modCtx);
 
-// Marca sola las tareas configuradas para completarse con un audio.
+// Marca sola las tareas configuradas para completarse con un audio o una foto.
 async function autoCheck(kind, day) {
   const marked = [];
   for (const t of state.tasks) {
@@ -123,32 +171,66 @@ async function autoCheck(kind, day) {
     const prev = state.checks.get(key);
     state.checks.set(key, "full");
     try {
-      await state.store.setCheck(t.id, day, "full");
+      await sync.run("setCheck", [t.id, day, "full"]);
       marked.push(t.name);
     } catch {
       if (prev) state.checks.set(key, prev);
       else state.checks.delete(key);
     }
   }
-  if (marked.length) toast(`🎙️ Audio guardado · ✔ ${marked.join(", ")}`, 3500);
+  if (marked.length) toast(`${kind === "audio" ? "🎙️ Audio" : "📸 Foto"} guardado · ✔ ${marked.join(", ")}`, 3500);
 }
 
 // ---------------------------------------------------------------
 // Datos
 // ---------------------------------------------------------------
 async function loadData() {
+  const uid = state.user?.id ?? "demo";
+  await sync.flush();
   try {
-    const [tasks, checks] = await Promise.all([
+    const [tasks, checks, settings, notes] = await Promise.all([
       state.store.listTasks(),
       state.store.listChecks(),
-      voice.load(),
+      state.store.getSettings(),
+      state.store.list("notes", "day", true),
     ]);
     state.tasks = tasks;
     state.checks = buildCheckMap(checks);
-    state.loadedFor = state.user?.id ?? "demo";
+    state.settings = settings || {};
+    state.notes = notes;
+    state.offline = false;
+    state.loadedFor = uid;
+    sync.saveCache(uid, { tasks, checks, settings: state.settings, notes });
   } catch (e) {
+    const cache = sync.loadCache(uid);
+    if (cache && isNetworkError(e)) {
+      state.tasks = cache.tasks;
+      state.checks = buildCheckMap(cache.checks);
+      // los cambios en cola se aplican encima de la copia
+      state.settings = cache.settings || {};
+      state.notes = cache.notes || [];
+      state.offline = true;
+      state.loadedFor = uid;
+      return;
+    }
     toast("No se pudieron cargar tus datos: " + e.message, 4000);
+    return;
   }
+  // Módulos: si alguno falla, lo demás sigue funcionando
+  const results = await Promise.allSettled([voice.load(), physical.load(), vocab.load()]);
+  if (results.some((r) => r.status === "rejected")) {
+    const err = results.find((r) => r.status === "rejected").reason;
+    if (!isNetworkError(err)) toast("Parte de tus datos no cargó: " + err.message, 4000);
+  }
+}
+
+function cacheNow() {
+  const uid = state.user?.id ?? "demo";
+  const checks = [...state.checks.entries()].map(([k, kind]) => {
+    const [task_id, day] = k.split("|");
+    return { task_id, day, kind };
+  });
+  sync.saveCache(uid, { tasks: state.tasks, checks, settings: state.settings, notes: state.notes });
 }
 
 async function setUser(user) {
@@ -157,6 +239,10 @@ async function setUser(user) {
   const id = user?.id ?? (user ? "demo" : null);
   if (!user) {
     voice.reset();
+    physical.reset();
+    vocab.reset();
+    state.settings = {};
+    state.notes = [];
     state.tasks = [];
     state.checks = new Map();
     state.loadedFor = null;
@@ -180,15 +266,34 @@ function render() {
     b.classList.toggle("active", b.dataset.view === state.view);
   }
   if (state.view === "hoy") renderHoy();
-  else if (state.view === "voz") $app.innerHTML = demoBanner() + voice.render();
-  else if (state.view === "rachas") renderRachas();
-  else renderTareas();
+  else if (state.view === "idioma") renderIdioma();
+  else if (state.view === "fisico") {
+    $app.innerHTML = demoBanner() + physical.render();
+    physical.bind($app);
+  } else if (state.view === "progreso") renderRachas();
+  else renderMas();
 }
 
 function demoBanner() {
+  if (state.offline) {
+    const n = sync.pending();
+    return `<div class="banner warn">Sin conexión. Puedes marcar tareas y notas; ${n ? `${n} ${n === 1 ? "cambio se enviará" : "cambios se enviarán"}` : "se guardarán"} al volver el internet.</div>`;
+  }
   return state.store.mode === "demo"
     ? `<div class="banner demo">Modo demo: los datos solo se guardan en este dispositivo. Conecta Supabase para sincronizar con tu iPhone y tu compu.</div>`
     : "";
+}
+
+function renderIdioma() {
+  const due = vocab.dueCount();
+  $app.innerHTML = `
+    ${demoBanner()}
+    <div class="seg v-seg top-seg">
+      <button class="${state.idiomaTab === "voz" ? "on" : ""}" data-act="idioma-tab" data-tab="voz">🎙️ Voz</button>
+      <button class="${state.idiomaTab === "palabras" ? "on" : ""}" data-act="idioma-tab" data-tab="palabras">📚 Palabras${due ? ` <i class="pill">${due}</i>` : ""}</button>
+    </div>
+    ${state.idiomaTab === "voz" ? voice.render() : `<header class="top"><h1>Palabras</h1></header>` + vocab.render()}`;
+  if (state.idiomaTab === "palabras") vocab.bind($app);
 }
 
 // ---------------------------------------------------------------
@@ -314,6 +419,20 @@ function renderHoy() {
       <p class="hint">Toca el círculo para marcar la tarea completa, o <b>mín</b> si solo hiciste la versión mínima: también cuenta para la racha.</p>`;
   }
 
+  // Recordatorios del día: foto semanal y palabras por repasar
+  let extras = "";
+  if (day === t0 && state.tasks.length) {
+    const ws = physical.weekStatus(t0);
+    if (!ws.done && ws.isPhotoDay) {
+      extras += `<button class="card nudge" data-act="go-fisico"><span>📸</span><div><b>Hoy toca tu foto de progreso</b><small>Toma 1 minuto. Toca para abrir la cámara.</small></div><span class="chev">›</span></button>`;
+    }
+    const due = vocab.dueCount();
+    if (due) {
+      extras += `<button class="card nudge" data-act="go-palabras"><span>📚</span><div><b>${due} ${due === 1 ? "palabra" : "palabras"} para repasar</b><small>Repasar toma menos de 2 minutos.</small></div><span class="chev">›</span></button>`;
+    }
+  }
+  if (state.tasks.length) body += extras + noteCard(day);
+
   $app.innerHTML = `
     ${demoBanner()}
     <header class="top">
@@ -330,6 +449,7 @@ function renderHoy() {
       </button>
     </header>
     ${body}`;
+  bindHoy();
 }
 
 function areaSection(area, day) {
@@ -353,7 +473,9 @@ function areaSection(area, day) {
                 ${
                   t.auto_check === "audio" && !kind && day === today()
                     ? `<button class="chip" data-act="go-voz">${ICON_MIC_SMALL} Grabar en Voz</button>`
-                    : ""
+                    : t.auto_check === "foto" && !kind && day === today()
+                      ? `<button class="chip fisico" data-act="go-fisico">📸 Tomar foto</button>`
+                      : ""
                 }
               </div>
               ${
@@ -367,6 +489,59 @@ function areaSection(area, day) {
           .join("")}
       </ul>
     </section>`;
+}
+
+// ---------------------------------------------------------------
+// Nota del día (ánimo, energía y una línea)
+// ---------------------------------------------------------------
+const MOODS = ["😞", "🙁", "😐", "🙂", "😄"];
+function noteCard(day) {
+  const n = state.notes.find((x) => x.day === day) || {};
+  const scale = (field, icons) =>
+    icons
+      .map(
+        (ic, i) =>
+          `<button class="${n[field] === i + 1 ? "on" : ""}" data-act="note-set" data-field="${field}" data-val="${i + 1}" aria-label="${field} ${i + 1}">${ic}</button>`
+      )
+      .join("");
+  return `
+    <h2 class="section-title">Nota del día</h2>
+    <section class="card note-card">
+      <div class="note-row"><span class="label">Ánimo</span><div class="scale">${scale("mood", MOODS)}</div></div>
+      <div class="note-row"><span class="label">Energía</span><div class="scale energy">${scale("energy", [1, 2, 3, 4, 5].map((k) => "⚡".repeat(1) + `<small>${k}</small>`))}</div></div>
+      <form id="note-form" class="note-form">
+        <input name="text" maxlength="280" placeholder="¿Algo que quieras recordar de hoy?" value="${esc(n.text || "")}" autocomplete="off" />
+        <button class="btn" type="submit">Guardar</button>
+      </form>
+    </section>`;
+}
+
+async function saveNote(day, patch) {
+  const cur = state.notes.find((x) => x.day === day);
+  const row = { day, mood: cur?.mood ?? null, energy: cur?.energy ?? null, text: cur?.text ?? null, ...patch, updated_at: new Date().toISOString() };
+  if (cur) Object.assign(cur, row);
+  else state.notes.push(row);
+  render();
+  try {
+    const r = await sync.run("upsertDay", ["notes", row]);
+    if (r && r !== "queued") Object.assign(state.notes.find((x) => x.day === day), r);
+    if (r === "queued") {
+      state.offline = true;
+      render();
+    }
+    cacheNow();
+  } catch (e) {
+    toast("No se guardó la nota: " + traducirError(e.message), 4000);
+  }
+}
+
+function bindHoy() {
+  const f = document.getElementById("note-form");
+  f?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveNote(state.day, { text: f.text.value.trim() || null });
+    toast("Nota guardada");
+  });
 }
 
 async function toggleCheck(taskId, kind) {
@@ -387,7 +562,14 @@ async function toggleCheck(taskId, kind) {
   }
 
   try {
-    await state.store.setCheck(taskId, day, next);
+    const r = await sync.run("setCheck", [taskId, day, next]);
+    if (r === "queued") {
+      if (!state.offline) {
+        state.offline = true;
+        render();
+      }
+      cacheNow();
+    }
   } catch (e) {
     if (prev) state.checks.set(key, prev);
     else state.checks.delete(key);
@@ -421,7 +603,7 @@ function renderRachas() {
 
   $app.innerHTML = `
     ${demoBanner()}
-    <header class="top"><h1>Rachas</h1></header>
+    <header class="top"><h1>Progreso</h1></header>
 
     <div class="streak-main card ${g.current ? "on" : ""}">
       <div class="label">Racha general</div>
@@ -444,8 +626,13 @@ function renderRachas() {
         .join("")}
     </div>
 
+    ${weeklyCards(t0)}
+
     <h2 class="section-title">Últimas 20 semanas</h2>
     ${heatmap(t0)}
+
+    ${insightCard()}
+    ${achievementsCard(t0)}
 
     <details class="rules card">
       <summary>¿Cómo funcionan las rachas?</summary>
@@ -456,6 +643,88 @@ function renderRachas() {
         <li>Si se te olvidó marcar algo, puedes regresar a días anteriores desde la pantalla Hoy.</li>
       </ul>
     </details>`;
+}
+
+function progressData() {
+  return {
+    tasks: state.tasks,
+    checks: state.checks,
+    recordings: voice.recordings,
+    photos: physical.photos,
+    measures: physical.measures,
+    notes: state.notes,
+    vocab: vocab.words,
+  };
+}
+
+function weeklyCards(t0) {
+  const data = progressData();
+  const mon = mondayOf(t0);
+  const cur = weekSummary(data, mon, t0);
+  const prev = weekSummary(data, addDays(mon, -7), t0);
+  const fmt = (d) => parseYmd(d).toLocaleDateString("es-MX", { day: "numeric", month: "short" });
+  const delta =
+    cur.pct != null && prev.pct != null
+      ? cur.pct - prev.pct
+      : null;
+  const row = (icon, label, a, b) => `
+    <div class="ws-row"><span>${icon} ${label}</span><b>${a}</b><span class="muted">${b}</span></div>`;
+  const moodTxt = (m) => (m == null ? "—" : ["😞", "🙁", "😐", "🙂", "😄"][Math.round(m) - 1] + " " + m);
+  return `
+    <h2 class="section-title">Resumen semanal</h2>
+    <section class="card weekly">
+      <div class="ws-head">
+        <div>
+          <div class="label">Esta semana · ${fmt(cur.mon)}–${fmt(cur.sun)}</div>
+          <div class="ws-pct">${cur.pct == null ? "—" : cur.pct + "%"}<small> de tareas cumplidas</small></div>
+        </div>
+        ${
+          delta != null
+            ? `<div class="ws-delta ${delta >= 0 ? "up" : "down"}">${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta)} pts<small>vs semana pasada</small></div>`
+            : ""
+        }
+      </div>
+      <div class="ws-table">
+        <div class="ws-row ws-th"><span></span><b>Esta</b><span>Pasada</span></div>
+        ${row("✨", "Días perfectos", cur.perfect, prev.perfect)}
+        ${row("🎙️", "Audios", `${cur.audios} <small>(${cur.minutes} min)</small>`, prev.audios)}
+        ${row("📸", "Foto", cur.photo ? "✔" : "—", prev.photo ? "✔" : "—")}
+        ${row("📚", "Palabras nuevas", cur.words, prev.words)}
+        ${row("🙂", "Ánimo prom.", moodTxt(cur.mood), moodTxt(prev.mood))}
+        ${row("⚡", "Energía prom.", cur.energy ?? "—", prev.energy ?? "—")}
+      </div>
+    </section>`;
+}
+
+function insightCard() {
+  const ins = energyInsight(progressData());
+  if (!ins) return "";
+  return `
+    <section class="card insight">
+      <div class="label">💡 Algo que notamos</div>
+      <p>Los días con energía alta (4–5) cumples en promedio el <b>${ins.hi}%</b> de tus tareas; los días con energía baja (1–2), el <b>${ins.lo}%</b>.
+      ${ins.lo < ins.hi - 15 ? "En días bajos, usar la versión mínima te ayuda a no romper la racha." : ""}</p>
+    </section>`;
+}
+
+function achievementsCard(t0) {
+  const list = achievements(progressData(), t0);
+  const got = list.filter((a) => a.got).length;
+  return `
+    <h2 class="section-title">Logros · ${got}/${list.length}</h2>
+    <div class="badges">
+      ${list
+        .map(
+          (a) => `
+        <div class="badge-card ${a.got ? "got" : ""}" title="${esc(a.desc)}">
+          <div class="b-emoji">${a.emoji}</div>
+          <div class="b-title">${esc(a.title)}</div>
+          <div class="b-desc">${esc(a.desc)}</div>
+          ${a.got ? "" : `<div class="b-bar"><i style="width:${Math.round(a.ratio * 100)}%"></i></div><div class="b-prog">${a.progress}</div>`}
+        </div>`
+        )
+        .join("")}
+    </div>`;
 }
 
 function heatmap(t0) {
@@ -519,8 +788,10 @@ function heatmap(t0) {
 // ---------------------------------------------------------------
 // Pantalla: Tareas
 // ---------------------------------------------------------------
-function renderTareas() {
+function renderMas() {
   const archived = state.tasks.filter((t) => t.archived_on);
+  const autoLabel = (t) =>
+    t.auto_check === "audio" ? " · 🎙️ se marca con un audio" : t.auto_check === "foto" ? " · 📸 se marca con una foto" : "";
   $app.innerHTML = `
     ${demoBanner()}
     <header class="top">
@@ -550,7 +821,7 @@ function renderTareas() {
                 <button class="task-row" data-act="edit-task" data-id="${t.id}">
                   <span class="task-text">
                     <span class="name">${esc(t.name)}</span>
-                    <span class="min">${daysSummary(t.days)}${t.min_version ? " · Mínimo: " + esc(t.min_version) : ""}${t.auto_check === "audio" ? " · 🎙️ se marca con un audio" : ""}</span>
+                    <span class="min">${daysSummary(t.days)}${t.min_version ? " · Mínimo: " + esc(t.min_version) : ""}${autoLabel(t)}</span>
                   </span>
                   <span class="chev">›</span>
                 </button>
@@ -570,10 +841,128 @@ function renderTareas() {
         : ""
     }
 
+    <h2 class="section-title">Ajustes</h2>
+    ${remindersCard()}
+    <section class="card settings-list">
+      <button class="set-row" data-act="v-settings"><span>🗣️</span><div><b>Idioma y lectura mensual</b><small>${esc(state.settings.language || "Sin configurar")} · transcripción de audios</small></div><span class="chev">›</span></button>
+      <button class="set-row" data-act="f-settings"><span>📸</span><div><b>Fotos</b><small>Día de la foto, poses y modo discreto</small></div><span class="chev">›</span></button>
+      <button class="set-row" data-act="export"><span>💾</span><div><b>Exportar mis datos</b><small>Descarga todo (tareas, notas, audios y fotos) en un .zip</small></div><span class="chev">›</span></button>
+    </section>
+
     <section class="account card">
-      <div><div class="label">Sesión</div><div>${esc(state.user.email)}</div></div>
+      <div><div class="label">Sesión</div><div>${esc(state.user.email)}</div>
+        ${sync.pending() ? `<small class="muted">${sync.pending()} cambios esperando conexión</small>` : ""}</div>
       ${state.store.mode === "cloud" ? `<button class="btn" data-act="sign-out">Cerrar sesión</button>` : ""}
     </section>`;
+  bindMas();
+}
+
+// ---------------------------------------------------------------
+// Recordatorios (push)
+// ---------------------------------------------------------------
+let pushOn = null; // null = sin revisar
+function remindersCard() {
+  if (state.store.mode !== "cloud") {
+    return `<section class="card"><div class="label">🔔 Recordatorios</div><p class="muted">Disponibles cuando la app está conectada a Supabase.</p></section>`;
+  }
+  const sup = pushSupport();
+  const time = (state.settings.reminder_time || "20:00").slice(0, 5);
+  let body;
+  if (!sup.ok) body = `<p class="muted">${esc(sup.reason)}</p>`;
+  else if (pushOn === null) body = `<p class="muted">Revisando…</p>`;
+  else if (!pushOn)
+    body = `
+      <p class="muted">Te aviso a la hora que elijas si todavía te faltan tareas del día. Si ya completaste todo, no te molesto.</p>
+      <div class="rem-row"><label>Hora <input type="time" id="rem-time" value="${time}" /></label>
+      <button class="btn primary" data-act="push-on">Activar en este dispositivo</button></div>`;
+  else
+    body = `
+      <div class="rem-row"><label>Hora <input type="time" id="rem-time" value="${time}" /></label>
+      <span class="ok-text">✔ Activados en este dispositivo</span></div>
+      <div class="rem-actions">
+        <button class="btn" data-act="push-test">Enviar prueba</button>
+        <button class="btn danger" data-act="push-off">Desactivar</button>
+      </div>`;
+  return `<section class="card reminders"><div class="label">🔔 Recordatorios</div>${body}</section>`;
+}
+
+function bindMas() {
+  if (pushOn === null && state.store.mode === "cloud" && pushSupport().ok) {
+    currentSubscription()
+      .then((sub) => {
+        pushOn = !!sub;
+        if (state.view === "mas") render();
+      })
+      .catch(() => {
+        pushOn = false;
+      });
+  }
+  document.getElementById("rem-time")?.addEventListener("change", async (e) => {
+    try {
+      await saveSettings({
+        reminder_time: e.target.value,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+      toast(`Recordatorio a las ${e.target.value}`);
+    } catch (err) {
+      toast("No se guardó: " + err.message, 4000);
+    }
+  });
+}
+
+async function pushAction(act) {
+  try {
+    if (act === "push-on") {
+      const time = document.getElementById("rem-time")?.value || "20:00";
+      await enablePush(state.store);
+      await saveSettings({ reminder_time: time, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      pushOn = true;
+      toast("Recordatorios activados 🔔");
+    } else if (act === "push-off") {
+      await disablePush(state.store);
+      pushOn = false;
+      toast("Recordatorios desactivados en este dispositivo");
+    } else if (act === "push-test") {
+      await sendTest(state.store);
+      toast("Prueba enviada: debería llegarte en unos segundos");
+    }
+  } catch (e) {
+    toast(e.message, 6000);
+  }
+  render();
+}
+
+// ---------------------------------------------------------------
+// Exportar
+// ---------------------------------------------------------------
+async function runExport() {
+  openSheet(`<h2>Preparando tu respaldo…</h2><p class="muted">Junto tus datos, audios y fotos en un .zip.</p><div class="bar"><div id="exp-bar" style="width:2%"></div></div>`);
+  try {
+    const file = await exportAll(
+      {
+        state,
+        recordings: voice.recordings,
+        photos: physical.photos,
+        measures: physical.measures,
+        vocab: vocab.words,
+      },
+      (pct) => {
+        const b = document.getElementById("exp-bar");
+        if (b) b.style.width = pct + "%";
+      }
+    );
+    const mb = (file.size / 1048576).toFixed(1);
+    openSheet(`
+      <h2>Respaldo listo</h2>
+      <p class="muted">${esc(file.name)} · ${mb} MB</p>
+      <div class="dlg-actions"><span class="spacer"></span>
+        <button class="btn" data-sheet="close">Cerrar</button>
+        <button class="btn primary" id="exp-save">Guardar / compartir</button></div>`);
+    document.getElementById("exp-save").onclick = () => deliverFile(file);
+  } catch (e) {
+    closeSheet();
+    toast("No se pudo exportar: " + e.message, 5000);
+  }
 }
 
 // ---------------------------------------------------------------
@@ -600,7 +989,7 @@ function openTaskDialog(task = null) {
     r.checked = r.value === (task?.area ?? "idioma");
   }
   setDays(task?.days ?? ALL_DAYS);
-  $form.auto_audio.checked = task?.auto_check === "audio";
+  $form.auto_check.value = task?.auto_check || "";
   document.getElementById("archive-btn").hidden = !task;
   document.getElementById("form-error").hidden = true;
   $dialog.showModal();
@@ -636,7 +1025,7 @@ $form.addEventListener("submit", async (e) => {
   const area = $form.querySelector('input[name="area"]:checked').value;
   const days = [...$form.querySelectorAll('input[name="days"]:checked')].map((c) => Number(c.value)).sort();
   const min_version = $form.min_version.value.trim() || null;
-  const auto_check = $form.auto_audio.checked ? "audio" : null;
+  const auto_check = $form.auto_check.value || null;
 
   if (!name) {
     err.textContent = "Escribe un nombre.";
@@ -708,11 +1097,31 @@ $app.addEventListener("click", async (e) => {
   if (!el) return;
   const act = el.dataset.act;
   if (act.startsWith("v-")) return voice.handle(el, act);
-  if (act === "go-voz") {
-    state.view = "voz";
+  if (act.startsWith("f-")) return physical.handle(el, act);
+  if (act.startsWith("w-")) return vocab.handle(el, act);
+  const go = (view, extra) => {
+    if (state.view === "idioma" && view !== "idioma") voice.onLeave();
+    state.view = view;
+    extra?.();
     render();
-    return window.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+  };
+  if (act === "go-voz") return go("idioma", () => (state.idiomaTab = "voz"));
+  if (act === "go-palabras") return go("idioma", () => (state.idiomaTab = "palabras"));
+  if (act === "go-fisico") return go("fisico");
+  if (act === "idioma-tab") {
+    if (el.dataset.tab !== "voz") voice.onLeave();
+    state.idiomaTab = el.dataset.tab;
+    return render();
   }
+  if (act === "note-set") {
+    const field = el.dataset.field;
+    const val = Number(el.dataset.val);
+    const cur = state.notes.find((x) => x.day === state.day);
+    return saveNote(state.day, { [field]: cur?.[field] === val ? null : val });
+  }
+  if (act.startsWith("push-")) return pushAction(act);
+  if (act === "export") return runExport();
   if (act === "toggle") return toggleCheck(el.dataset.id, el.dataset.kind);
   if (act === "prev-day") {
     state.day = addDays(state.day, -1);
@@ -727,14 +1136,8 @@ $app.addEventListener("click", async (e) => {
     state.view = "hoy";
     return render();
   }
-  if (act === "go-rachas") {
-    state.view = "rachas";
-    return render();
-  }
-  if (act === "go-tareas") {
-    state.view = "tareas";
-    return render();
-  }
+  if (act === "go-rachas") return go("progreso");
+  if (act === "go-tareas") return go("mas");
   if (act === "load-template") return loadTemplate();
   if (act === "new-task") return openTaskDialog();
   if (act === "edit-task") return openTaskDialog(state.tasks.find((t) => t.id === el.dataset.id));
@@ -743,6 +1146,8 @@ $app.addEventListener("click", async (e) => {
     return render();
   }
   if (act === "sign-out") {
+    if (sync.pending() && !confirm("Hay cambios sin enviar por falta de internet. Si cierras sesión se perderán. ¿Continuar?")) return;
+    sync.clear();
     await state.store.signOut();
     return setUser(null);
   }
@@ -751,7 +1156,7 @@ $app.addEventListener("click", async (e) => {
 $tabbar.addEventListener("click", (e) => {
   const b = e.target.closest("[data-view]");
   if (!b) return;
-  if (state.view === "voz" && b.dataset.view !== "voz") voice.onLeave();
+  if (state.view === "idioma" && b.dataset.view !== "idioma") voice.onLeave();
   state.view = b.dataset.view;
   if (state.view === "hoy") state.day = today();
   render();
