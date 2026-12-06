@@ -95,7 +95,17 @@ async function sendPush(sub, payload, vapid, subject) {
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const SUBJECT = "https://jesuszar.github.io/constancia/";
-const sb = createClient(Deno.env.get("SUPABASE_URL"), Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"), {
+function serverKey() {
+  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (legacy) return legacy;
+  try {
+    const keys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
+    return keys.default || Object.values(keys)[0];
+  } catch {
+    return Deno.env.get("SUPABASE_SECRET_KEY");
+  }
+}
+const sb = createClient(Deno.env.get("SUPABASE_URL"), serverKey(), {
   auth: { persistSession: false },
 });
 
