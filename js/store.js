@@ -181,6 +181,12 @@ function supabaseStore(sb) {
           .single()
       );
     },
+    async upsertOn(table, row, onConflict) {
+      const uid = await this.userId();
+      return check(
+        await sb.from(table).upsert({ ...row, user_id: uid }, { onConflict }).select().single()
+      );
+    },
     async uploadFile(bucket, blob, name) {
       const uid = await this.userId();
       if (!uid) throw new Error("Sesión expirada. Vuelve a entrar.");
@@ -397,6 +403,15 @@ function localStore() {
       let r = list.find((x) => x.day === row.day);
       if (r) Object.assign(r, row);
       else list.push((r = { id: uid(), created_at: new Date().toISOString(), ...row }));
+      save(db);
+      return r;
+    },
+    async upsertOn(table, row, onConflict) {
+      const keys = onConflict.split(",").map((k) => k.trim()).filter((k) => k !== "user_id");
+      const list = db[table] || (db[table] = []);
+      let r = list.find((x) => keys.every((k) => x[k] === row[k]));
+      if (r) Object.assign(r, row);
+      else list.push((r = { ...row }));
       save(db);
       return r;
     },

@@ -2,6 +2,7 @@ import { createStore } from "./store.js";
 import { createVoice } from "./voice.js";
 import { createPhysical } from "./physical.js";
 import { createVocab } from "./vocab.js";
+import { createDrill, GOAL_SEC, MIN_SEC } from "./drill.js";
 import { weekSummary, achievements, energyInsight, mondayOf } from "./progress.js";
 import { createSync, isNetworkError } from "./sync.js";
 import { exportAll, deliverFile } from "./exporter.js";
@@ -61,6 +62,7 @@ const state = {
   notes: [],
   offline: false,
   idiomaTab: "voz",
+  practice: new Map(), // día → segundos de práctica de vocabulario
 };
 
 const $app = document.getElementById("app");
@@ -160,6 +162,27 @@ const modCtx = {
 const voice = createVoice({ ...modCtx, onAudioSaved: (day) => autoCheck("audio", day) });
 const physical = createPhysical({ ...modCtx, onPhotoSaved: (day) => autoCheck("foto", day) });
 const vocab = createVocab(modCtx);
+const drill = createDrill({ ...modCtx, sync, onTimeChange: (day, sec) => vocabAutoCheck(day, sec) });
+
+// Tareas que se completan con el cronómetro de vocabulario:
+// 10 min → versión mínima, 20 min → completa.
+async function vocabAutoCheck(day, sec) {
+  for (const t of state.tasks) {
+    if (t.auto_check !== "vocab" || !isScheduled(t, day)) continue;
+    const key = checkKey(t.id, day);
+    const cur = state.checks.get(key);
+    const want = sec >= GOAL_SEC ? "full" : sec >= MIN_SEC ? "min" : null;
+    if (!want || cur === "full" || cur === want) continue;
+    state.checks.set(key, want);
+    try {
+      await sync.run("setCheck", [t.id, day, want]);
+    } catch {
+      if (cur) state.checks.set(key, cur);
+      else state.checks.delete(key);
+    }
+  }
+  cacheNow();
+}
 
 // Marca sola las tareas configuradas para completarse con un audio o una foto.
 async function autoCheck(kind, day) {
@@ -188,19 +211,24 @@ async function loadData() {
   const uid = state.user?.id ?? "demo";
   await sync.flush();
   try {
-    const [tasks, checks, settings, notes] = await Promise.all([
+    const [tasks, checks, settings, notes, practice] = await Promise.all([
       state.store.listTasks(),
       state.store.listChecks(),
       state.store.getSettings(),
       state.store.list("notes", "day", true),
+      state.store.list("practice_time", "day", true).catch(() => []),
     ]);
     state.tasks = tasks;
     state.checks = buildCheckMap(checks);
     state.settings = settings || {};
     state.notes = notes;
+    // conserva lo que se cuenta en este dispositivo si va por delante
+    const merged = new Map(practice.map((r) => [r.day, r.seconds]));
+    for (const [d0, s0] of state.practice) if (s0 > (merged.get(d0) || 0)) merged.set(d0, s0);
+    state.practice = merged;
     state.offline = false;
     state.loadedFor = uid;
-    sync.saveCache(uid, { tasks, checks, settings: state.settings, notes });
+    sync.saveCache(uid, { tasks, checks, settings: state.settings, notes, practice });
   } catch (e) {
     const cache = sync.loadCache(uid);
     if (cache && isNetworkError(e)) {
@@ -209,6 +237,7 @@ async function loadData() {
       // los cambios en cola se aplican encima de la copia
       state.settings = cache.settings || {};
       state.notes = cache.notes || [];
+      state.practice = new Map((cache.practice || []).map((r) => [r.day, r.seconds]));
       state.offline = true;
       state.loadedFor = uid;
       return;
@@ -217,7 +246,7 @@ async function loadData() {
     return;
   }
   // Módulos: si alguno falla, lo demás sigue funcionando
-  const results = await Promise.allSettled([voice.load(), physical.load(), vocab.load()]);
+  const results = await Promise.allSettled([voice.load(), physical.load(), vocab.load(), drill.load()]);
   if (results.some((r) => r.status === "rejected")) {
     const err = results.find((r) => r.status === "rejected").reason;
     if (!isNetworkError(err)) toast("Parte de tus datos no cargó: " + err.message, 4000);
@@ -230,7 +259,8 @@ function cacheNow() {
     const [task_id, day] = k.split("|");
     return { task_id, day, kind };
   });
-  sync.saveCache(uid, { tasks: state.tasks, checks, settings: state.settings, notes: state.notes });
+  const practice = [...state.practice].map(([day, seconds]) => ({ day, seconds: Math.round(seconds) }));
+  sync.saveCache(uid, { tasks: state.tasks, checks, settings: state.settings, notes: state.notes, practice });
 }
 
 async function setUser(user) {
@@ -241,6 +271,8 @@ async function setUser(user) {
     voice.reset();
     physical.reset();
     vocab.reset();
+    drill.reset();
+    state.practice = new Map();
     state.settings = {};
     state.notes = [];
     state.tasks = [];
@@ -285,14 +317,20 @@ function demoBanner() {
 }
 
 function renderIdioma() {
-  const due = vocab.dueCount();
+  const due = vocab.dueCount() + drill.stats().due;
+  const palabras = () => {
+    if (drill.active()) return drill.render();
+    const mine = vocab.render();
+    if (mine.includes('class="card flash"')) return mine; // repaso de mis palabras en curso
+    return `<header class="top"><h1>Palabras</h1></header>${drill.render()}<h2 class="section-title">Mis palabras</h2>${mine}`;
+  };
   $app.innerHTML = `
     ${demoBanner()}
     <div class="seg v-seg top-seg">
       <button class="${state.idiomaTab === "voz" ? "on" : ""}" data-act="idioma-tab" data-tab="voz">🎙️ Voz</button>
       <button class="${state.idiomaTab === "palabras" ? "on" : ""}" data-act="idioma-tab" data-tab="palabras">📚 Palabras${due ? ` <i class="pill">${due}</i>` : ""}</button>
     </div>
-    ${state.idiomaTab === "voz" ? voice.render() : `<header class="top"><h1>Palabras</h1></header>` + vocab.render()}`;
+    ${state.idiomaTab === "voz" ? voice.render() : palabras()}`;
   if (state.idiomaTab === "palabras") vocab.bind($app);
 }
 
@@ -475,7 +513,9 @@ function areaSection(area, day) {
                     ? `<button class="chip" data-act="go-voz">${ICON_MIC_SMALL} Grabar en Voz</button>`
                     : t.auto_check === "foto" && !kind && day === today()
                       ? `<button class="chip fisico" data-act="go-fisico">📸 Tomar foto</button>`
-                      : ""
+                      : t.auto_check === "vocab" && kind !== "full" && day === today()
+                        ? `<button class="chip" data-act="go-palabras">⏱ ${fmtMin(state.practice.get(day) || 0)} / 20 min · Practicar</button>`
+                        : ""
                 }
               </div>
               ${
@@ -544,11 +584,23 @@ function bindHoy() {
   });
 }
 
+const fmtMin = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
 async function toggleCheck(taskId, kind) {
   const day = state.day;
   const key = checkKey(taskId, day);
   const prev = state.checks.get(key) ?? null;
   const next = prev === kind ? null : kind;
+  const task = state.tasks.find((t) => t.id === taskId);
+  if (task?.auto_check === "vocab" && next) {
+    const sec = state.practice.get(day) || 0;
+    const need = next === "full" ? GOAL_SEC : MIN_SEC;
+    if (sec < need) {
+      const left = Math.ceil((need - sec) / 60);
+      toast(`Esta tarea se completa con práctica: te faltan ${left} min (${next === "full" ? "20 para completarla" : "10 para el mínimo"}).`, 4500);
+      return;
+    }
+  }
   const before = dayStatus(state.tasks, state.checks, day).status;
 
   if (next) state.checks.set(key, next);
@@ -654,6 +706,8 @@ function progressData() {
     measures: physical.measures,
     notes: state.notes,
     vocab: vocab.words,
+    practice: state.practice,
+    wordProgress: drill.progress,
   };
 }
 
@@ -689,6 +743,7 @@ function weeklyCards(t0) {
         ${row("✨", "Días perfectos", cur.perfect, prev.perfect)}
         ${row("🎙️", "Audios", `${cur.audios} <small>(${cur.minutes} min)</small>`, prev.audios)}
         ${row("📸", "Foto", cur.photo ? "✔" : "—", prev.photo ? "✔" : "—")}
+        ${row("⏱", "Práctica vocab.", `${cur.practiceMin} min`, `${prev.practiceMin} min`)}
         ${row("📚", "Palabras nuevas", cur.words, prev.words)}
         ${row("🙂", "Ánimo prom.", moodTxt(cur.mood), moodTxt(prev.mood))}
         ${row("⚡", "Energía prom.", cur.energy ?? "—", prev.energy ?? "—")}
@@ -791,7 +846,13 @@ function heatmap(t0) {
 function renderMas() {
   const archived = state.tasks.filter((t) => t.archived_on);
   const autoLabel = (t) =>
-    t.auto_check === "audio" ? " · 🎙️ se marca con un audio" : t.auto_check === "foto" ? " · 📸 se marca con una foto" : "";
+    t.auto_check === "audio"
+      ? " · 🎙️ se marca con un audio"
+      : t.auto_check === "foto"
+        ? " · 📸 se marca con una foto"
+        : t.auto_check === "vocab"
+          ? " · ⏱ se completa con 20 min de vocabulario"
+          : "";
   $app.innerHTML = `
     ${demoBanner()}
     <header class="top">
@@ -1099,8 +1160,12 @@ $app.addEventListener("click", async (e) => {
   if (act.startsWith("v-")) return voice.handle(el, act);
   if (act.startsWith("f-")) return physical.handle(el, act);
   if (act.startsWith("w-")) return vocab.handle(el, act);
+  if (act.startsWith("d-")) return drill.handle(el, act);
   const go = (view, extra) => {
-    if (state.view === "idioma" && view !== "idioma") voice.onLeave();
+    if (state.view === "idioma" && view !== "idioma") {
+      voice.onLeave();
+      drill.onLeave();
+    }
     state.view = view;
     extra?.();
     render();
@@ -1111,6 +1176,7 @@ $app.addEventListener("click", async (e) => {
   if (act === "go-fisico") return go("fisico");
   if (act === "idioma-tab") {
     if (el.dataset.tab !== "voz") voice.onLeave();
+    if (el.dataset.tab !== "palabras") drill.onLeave();
     state.idiomaTab = el.dataset.tab;
     return render();
   }
@@ -1156,7 +1222,10 @@ $app.addEventListener("click", async (e) => {
 $tabbar.addEventListener("click", (e) => {
   const b = e.target.closest("[data-view]");
   if (!b) return;
-  if (state.view === "idioma" && b.dataset.view !== "idioma") voice.onLeave();
+  if (state.view === "idioma" && b.dataset.view !== "idioma") {
+    voice.onLeave();
+    drill.onLeave();
+  }
   state.view = b.dataset.view;
   if (state.view === "hoy") state.day = today();
   render();

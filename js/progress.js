@@ -35,6 +35,9 @@ export function weekSummary(data, mon, today = ymd()) {
     minutes: Math.round(recs.reduce((a, r) => a + (r.duration_sec || 0), 0) / 6) / 10,
     photo: data.photos.some((p) => inWeek(p.day)),
     words: data.vocab.filter((w) => inWeek(localDay(w.created_at))).length,
+    practiceMin: Math.round(
+      [...(data.practice || new Map())].filter(([d]) => inWeek(d)).reduce((a, [, s]) => a + s, 0) / 60
+    ),
     mood: avg(notes.filter((n) => n.mood).map((n) => n.mood)),
     energy: avg(notes.filter((n) => n.energy).map((n) => n.energy)),
   };
@@ -49,6 +52,10 @@ export function achievements(data, today = ymd()) {
   const words = data.vocab.length;
   const mastered = data.vocab.filter((w) => w.interval_days >= 21).length;
   const notes = data.notes.length;
+  const wp = [...(data.wordProgress || new Map()).values()];
+  const practiced = wp.length;
+  const masteredTop = wp.filter((p) => p.interval_days >= 21).length;
+  const goalDays = [...(data.practice || new Map()).values()].filter((s) => s >= 1200).length;
   const measures = data.measures.length;
 
   const mk = (id, emoji, title, desc, value, goal) => ({
@@ -77,6 +84,11 @@ export function achievements(data, today = ymd()) {
     mk("f4", "🗓️", "Un mes de fotos", "Foto en 4 semanas distintas", photoWeeks, 4),
     mk("f12", "📈", "Tres meses", "Foto en 12 semanas distintas", photoWeeks, 12),
     mk("f26", "🏋️", "Medio año", "Foto en 26 semanas distintas", photoWeeks, 26),
+    mk("d100", "🗣️", "Primeras 100", "Practica 100 de las 1500 palabras", practiced, 100),
+    mk("d500", "🚀", "Medio camino", "Practica 500 de las 1500 palabras", practiced, 500),
+    mk("d1500", "🏆", "Las 1500", "Practica las 1500 palabras", practiced, 1500),
+    mk("dm300", "🧠", "Vocabulario sólido", "Domina 300 de las 1500", masteredTop, 300),
+    mk("g7", "⏱", "Disciplina", "7 días con 20 min de vocabulario", goalDays, 7),
     mk("w10", "📝", "Coleccionista", "10 palabras guardadas", words, 10),
     mk("w100", "📚", "Diccionario", "100 palabras guardadas", words, 100),
     mk("m25", "🧠", "Memoria de acero", "25 palabras dominadas", mastered, 25),
