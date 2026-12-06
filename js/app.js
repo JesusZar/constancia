@@ -322,7 +322,7 @@ function renderIdioma() {
     if (drill.active()) return drill.render();
     const mine = vocab.render();
     if (mine.includes('class="card flash"')) return mine; // repaso de mis palabras en curso
-    return `<header class="top"><h1>Palabras</h1></header>${drill.render()}<h2 class="section-title">Mis palabras</h2>${mine}`;
+    return `<header class="top"><h1>Vocabulary</h1></header>${drill.render()}<h2 class="section-title">Mis palabras</h2>${mine}`;
   };
   $app.innerHTML = `
     ${demoBanner()}

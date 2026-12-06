@@ -138,33 +138,43 @@ export function scheduleWord(p, grade, today = ymd()) {
   };
 }
 
-// ---------- Comparar tu explicación con el significado ----------
-const STOP_ES = new Set(
-  "el la los las un una unos unas de del a al y o u que es en por para con sin se lo le les su sus mi mis tu tus como cuando donde algo alguien cosa cosas hacer ser estar muy mas pues este esta esto eso esa ese es son significa significado quiere decir dice creo pienso seria osea sea tipo como cuando alguna algun yo tu el ella nos ellos me te si no ya cuando porque pero entonces bueno ehh eh este".split(" ")
+// ---------- Compare your explanation with the definition ----------
+const STOP_EN = new Set(
+  "a an the of to in on at for with by from and or but nor is are was were be been being am it its this that these those you your yours i me my mine we our us they them their he she him her his hers something someone somebody anything thing things stuff when where what which who whom how why if so as than then there here very really just like mean means meant meaning used use uses usually often kind sort some any one ones do does did done can could will would should may might must have has had not no yes about into out up down over more most less such also too get gets got make makes made way ways say says said person people word words basically um uh well okay ok yeah".split(" ")
 );
-function normEs(s) {
+const STOP_ES = new Set(
+  "el la los las un una unos unas de del a al y o u que es en por para con sin se lo le les su sus mi mis tu tus como cuando donde algo alguien cosa cosas hacer ser estar muy mas pues este esta esto eso esa ese son significa significado quiere decir dice creo pienso seria osea sea tipo alguna algun yo el ella nos ellos me te si no ya porque pero entonces bueno eh".split(" ")
+);
+function normTxt(s) {
   return (s || "")
     .toLowerCase()
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
+    .replace(/[’']/g, "")
     .replace(/[^a-z0-9ñ ]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+function stemEn(w) {
+  if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
+  if (w.length > 4 && w.endsWith("ied")) return w.slice(0, -3) + "y";
+  for (const x of ["ingly", "edly", "ness", "ment", "ings", "ing", "ers", "est", "ed", "er", "ly", "es", "s", "e"]) {
+    if (w.endsWith(x) && w.length - x.length >= 3) return w.slice(0, -x.length);
+  }
+  return w;
 }
 function stemEs(w) {
   const suf = ["amientos", "imientos", "amiento", "imiento", "aciones", "iciones", "mente", "acion", "icion", "ando", "iendo", "yendo", "aron", "ieron", "aban", "ados", "idos", "adas", "idas", "aba", "ado", "ido", "ada", "ida", "ar", "er", "ir", "es", "os", "as", "o", "a", "e", "s"];
   for (const x of suf) if (w.endsWith(x) && w.length - x.length >= 3) return w.slice(0, -x.length);
   return w;
 }
-const contentStems = (text) =>
-  normEs(text)
+const stems = (text, stop, stem) =>
+  normTxt(text)
     .split(" ")
-    .filter((t) => t.length > 1 && !STOP_ES.has(t))
-    .map(stemEs);
+    .filter((t) => t.length > 1 && !stop.has(t))
+    .map(stem);
 
-export function meaningMatches(meaning, answer) {
-  const target = new Set(contentStems(meaning.replace(/\(([^)]*)\)/g, " $1 ")));
-  const said = contentStems(answer);
+function overlap(said, target) {
   for (const a of said) {
     for (const t of target) {
       if (a === t) return true;
@@ -174,6 +184,21 @@ export function meaningMatches(meaning, answer) {
     }
   }
   return false;
+}
+
+// entry = [word, ipa, spanish, example, forms, homophones, definition]
+export function meaningMatches(entry, answer) {
+  const [word, , es, , forms = []] = entry;
+  const def = entry[6] || "";
+  // Repetir la misma palabra no cuenta como explicar su significado
+  const own = new Set([word, ...forms].map((w) => stemEn(normTxt(w))));
+  const saidEn = stems(answer, STOP_EN, stemEn).filter((t) => !own.has(t));
+  const targetEn = new Set(stems(def.replace(/[;,]/g, " "), STOP_EN, stemEn).filter((t) => !own.has(t)));
+  if (overlap(saidEn, targetEn)) return true;
+  // Si contestó en español, también vale
+  const saidEs = stems(answer, STOP_ES, stemEs);
+  const targetEs = new Set(stems(es.replace(/\(([^)]*)\)/g, " $1 "), STOP_ES, stemEs));
+  return overlap(saidEs, targetEs);
 }
 
 export function createDrill(ctx) {
@@ -244,7 +269,7 @@ export function createDrill(ctx) {
   // Sesión y cronómetro
   // ---------------------------------------------------------------
   function startSession() {
-    if (!d.words) return toast("Cargando palabras…");
+    if (!d.words) return toast("Loading words…");
     window.speechSynthesis?.cancel();
     d.s = {
       queue: buildQueue(),
@@ -288,7 +313,7 @@ export function createDrill(ctx) {
     if (!s.reached10 && sec >= MIN_SEC) {
       s.reached10 = true;
       ctx.onTimeChange(t, sec);
-      toast("⏱ 10 minutos: tu tarea ya cuenta como mínimo. ¡Vamos por los 20!", 4000);
+      toast("⏱ 10 minutes: your task now counts as the minimum. Keep going for 20!", 4000);
     }
     if (!s.reached20 && sec >= GOAL_SEC) {
       s.reached20 = true;
@@ -331,11 +356,11 @@ export function createDrill(ctx) {
       const sec = todaySec();
       const msg =
         sec >= GOAL_SEC
-          ? "¡Meta de 20 minutos cumplida! 🔥"
+          ? "20-minute goal reached! 🔥"
           : sec >= MIN_SEC
-            ? `Llevas ${Math.floor(sec / 60)} min: cuenta como mínimo. Te faltan ${Math.ceil((GOAL_SEC - sec) / 60)} para completarla.`
-            : `Llevas ${Math.floor(sec / 60)} min hoy. Necesitas 10 para el mínimo.`;
-      toast(`${s.count} palabras practicadas · ${msg}`, 5000);
+            ? `${Math.floor(sec / 60)} min so far: that counts as the minimum. ${Math.ceil((GOAL_SEC - sec) / 60)} more to complete it.`
+            : `${Math.floor(sec / 60)} min today. You need 10 for the minimum.`;
+      toast(`${s.count} ${s.count === 1 ? "word" : "words"} practiced · ${msg}`, 5000);
       ctx.rerender();
     }
   }
@@ -344,12 +369,12 @@ export function createDrill(ctx) {
     ctx.openSheet(`
       <div class="celebrate">
         <div class="cel-emoji">🎉</div>
-        <h2>¡20 minutos de vocabulario!</h2>
-        <p class="muted">Tu tarea de hoy quedó completa. Puedes seguir practicando o pasar a tu lectura.</p>
+        <h2>20 minutes of vocabulary!</h2>
+        <p class="muted">Today's task is complete. You can keep practicing or move on to your reading.</p>
         <div class="dlg-actions">
-          <button class="btn" data-sheet="close" id="cel-end">Terminar</button>
+          <button class="btn" data-sheet="close" id="cel-end">Finish</button>
           <span class="spacer"></span>
-          <button class="btn primary" data-sheet="close">Seguir practicando</button>
+          <button class="btn primary" data-sheet="close">Keep practicing</button>
         </div>
       </div>`);
     document.getElementById("cel-end").addEventListener("click", () => endSession());
@@ -382,7 +407,7 @@ export function createDrill(ctx) {
     if (!SR) return false;
     window.speechSynthesis?.cancel();
     const r = new SR();
-    const long = lang !== "en-US";
+    const long = !!s.longListen;
     r.lang = lang;
     r.interimResults = true;
     r.continuous = long;
@@ -442,16 +467,17 @@ export function createDrill(ctx) {
   function startPron() {
     const s = d.s;
     if (!s || s.phase !== "ask") return;
+    s.longListen = false;
     const ok = listen("en-US", LISTEN_MAX, (alts, _text, err) => {
       if (err === "denied") {
-        toast("Necesito permiso de micrófono y reconocimiento de voz. Mientras tanto, califícate tú.", 5000);
+        toast("I need microphone and speech recognition permission. Meanwhile, grade yourself.", 5000);
         s.phase = "self-pron";
         return ctx.rerender();
       }
       const { grade, heard } = gradeSpeech(d.byWord.get(s.current), alts);
       if (!grade) {
         s.phase = "ask";
-        toast("No te escuché. Toca el micrófono y di la palabra en voz alta.");
+        toast("I didn't hear you. Tap the microphone and say the word out loud.");
         return ctx.rerender();
       }
       s.pron = { grade, heard };
@@ -470,16 +496,17 @@ export function createDrill(ctx) {
   function startMeaning() {
     const s = d.s;
     if (!s || s.phase !== "meaning") return;
-    const ok = listen("es-MX", 12000, (_alts, text, err) => {
+    s.longListen = true;
+    const ok = listen("en-US", 12000, (_alts, text, err) => {
       if (err === "denied") {
-        toast("No tengo permiso de reconocimiento de voz: escribe tu respuesta.", 4500);
+        toast("No speech recognition permission: type your answer.", 4500);
         s.phase = "meaning";
         s.typeOnly = true;
         return ctx.rerender();
       }
       if (!text) {
         s.phase = "meaning";
-        toast("No te escuché. Explica en español qué significa, o escríbelo.");
+        toast("I didn't hear you. Explain what it means, or type it.");
         return ctx.rerender();
       }
       evaluateMeaning(text);
@@ -495,7 +522,7 @@ export function createDrill(ctx) {
   function evaluateMeaning(answer) {
     const s = d.s;
     const entry = d.byWord.get(s.current);
-    if (meaningMatches(entry[2], answer)) {
+    if (meaningMatches(entry, answer)) {
       s.meaning = { grade: "bien", answer, auto: true };
       return finish();
     }
@@ -532,7 +559,7 @@ export function createDrill(ctx) {
     try {
       await ctx.sync.run("upsertOn", ["word_progress", { word, ...patch, updated_at: new Date().toISOString() }, "user_id,word"]);
     } catch (e) {
-      toast("No se guardó el progreso: " + e.message, 4000);
+      toast("Progress not saved: " + e.message, 4000);
     }
   }
 
@@ -546,9 +573,9 @@ export function createDrill(ctx) {
   }
 
   function nextLabel(patch) {
-    if (patch.interval_days === 0) return "Te la vuelvo a preguntar en unos minutos y hoy otra vez.";
-    if (patch.interval_days === 1) return "La repasas mañana.";
-    return `La vuelves a ver en ${patch.interval_days} días.`;
+    if (patch.interval_days === 0) return "You'll see it again in a few minutes, and again today.";
+    if (patch.interval_days === 1) return "You'll review it tomorrow.";
+    return `You'll see it again in ${patch.interval_days} days.`;
   }
 
   // ---------------------------------------------------------------
@@ -561,57 +588,58 @@ export function createDrill(ctx) {
     const pct = Math.min(100, (sec / GOAL_SEC) * 100);
     return `
       <section class="card drill-home">
-        <div class="label">Práctica diaria · 1500 palabras más usadas</div>
-        <div class="dh-time">${fmt(sec)} <small>/ 20:00 hoy</small></div>
+        <div class="label">Daily practice · 1,500 most common words</div>
+        <div class="dh-time">${fmt(sec)} <small>/ 20:00 today</small></div>
         <div class="dr-bar-wrap"><div class="bar"><div style="width:${pct}%"></div></div><i class="mark10" title="10 min"></i></div>
         <p class="muted small">${
           sec >= GOAL_SEC
-            ? "✔ Meta de hoy cumplida. Puedes seguir practicando."
+            ? "✔ Today's goal is done. You can keep practicing."
             : sec >= MIN_SEC
-              ? `✔ Mínimo cumplido. Te faltan ${Math.ceil((GOAL_SEC - sec) / 60)} min para completar la tarea.`
-              : "Con 10 min la tarea cuenta como mínimo; con 20 queda completa."
+              ? `✔ Minimum done. ${Math.ceil((GOAL_SEC - sec) / 60)} more minutes to complete the task.`
+              : "10 minutes counts as the minimum; 20 minutes completes the task."
         }</p>
-        <button class="btn primary block big-start" data-act="d-start" ${d.words ? "" : "disabled"}>${d.words ? "▶ Iniciar práctica" : "Cargando…"}</button>
+        <button class="btn primary block big-start" data-act="d-start" ${d.words ? "" : "disabled"}>${d.words ? "▶ Start practice" : "Loading…"}</button>
         <div class="dh-stats">
-          <div><b>${st.due}</b><span>por repasar</span></div>
-          <div><b>${st.learning}</b><span>aprendiendo</span></div>
-          <div><b>${st.mastered}</b><span>dominadas</span></div>
-          <div><b>${st.fresh}</b><span>sin ver</span></div>
+          <div><b>${st.due}</b><span>to review</span></div>
+          <div><b>${st.learning}</b><span>learning</span></div>
+          <div><b>${st.mastered}</b><span>mastered</span></div>
+          <div><b>${st.fresh}</b><span>not seen</span></div>
         </div>
         ${linkHint()}
-        ${!srSupported() ? `<p class="muted small">Este navegador no reconoce voz: podrás calificarte tú después de escuchar la pronunciación. En tu iPhone (Safari) o en Chrome funciona el reconocimiento.</p>` : ""}
+        ${!srSupported() ? `<p class="muted small">This browser can't recognize speech, so you'll grade your pronunciation yourself after listening. It works in Safari on iPhone and in Chrome.</p>` : ""}
       </section>`;
   }
 
   function linkHint() {
     const linked = state.tasks.filter((t) => t.auto_check === "vocab" && !t.archived_on);
-    if (linked.length) return `<p class="muted small">⏱ Cuenta para: <b>${linked.map((t) => esc(t.name)).join(", ")}</b></p>`;
-    return `<button class="btn block" data-act="d-make-task">Crear la tarea “Vocabulario 20 min” vinculada a este cronómetro</button>`;
+    if (linked.length) return `<p class="muted small">⏱ Counts toward: <b>${linked.map((t) => esc(t.name)).join(", ")}</b></p>`;
+    return `<button class="btn block" data-act="d-make-task">Create an “English vocabulary (20 min)” task linked to this timer</button>`;
   }
 
   function badge(g) {
-    return { bien: "🟢 Bien", regular: "🟡 Más o menos", mal: "🔴 Mal" }[g] || "";
+    return { bien: "🟢 Good", regular: "🟡 So-so", mal: "🔴 Wrong" }[g] || "";
   }
 
   function renderSession() {
     const s = d.s;
     const sec = todaySec();
     const entry = d.byWord.get(s.current);
-    const [word, ipa, es, ex] = entry;
+    const [word, ipa, , ex] = entry;
+    const def = entry[6] || entry[2];
     const rank = d.words.indexOf(entry) + 1;
     const p = d.progress.get(word);
     const top = `
       <div class="dr-top">
         <div class="dr-clock">⏱ <span id="dr-time">${fmt(sec)} / ${fmt(GOAL_SEC)}</span></div>
-        <button class="btn" data-act="d-end">Terminar</button>
+        <button class="btn" data-act="d-end">Finish</button>
       </div>
       <div class="dr-bar-wrap"><div class="bar"><div id="dr-bar" style="width:${Math.min(100, (sec / GOAL_SEC) * 100)}%"></div></div><i class="mark10"></i></div>
       <div class="dr-tally"><span class="t-bien">✔ ${s.tally.bien}</span><span class="t-regular">≈ ${s.tally.regular}</span><span class="t-mal">✗ ${s.tally.mal}</span></div>`;
     const head = `
-      <div class="dr-rank">#${rank} de 1500 ${p ? `· vista ${p.seen} ${p.seen === 1 ? "vez" : "veces"}` : "· nueva"}</div>
+      <div class="dr-rank">#${rank} of 1,500 ${p ? `· seen ${p.seen} ${p.seen === 1 ? "time" : "times"}` : "· new"}</div>
       <div class="dr-word ${s.phase === "ask" || s.phase === "listening" || s.phase === "self-pron" ? "" : "small"}">${esc(word)}</div>`;
     const steps = (n) => `
-      <div class="dr-steps"><span class="${n === 1 ? "on" : "done"}">1 · Pronunciación</span><span class="${n === 2 ? "on" : ""}">2 · Significado</span></div>`;
+      <div class="dr-steps"><span class="${n === 1 ? "on" : "done"}">1 · Pronunciation</span><span class="${n === 2 ? "on" : ""}">2 · Meaning</span></div>`;
 
     let body;
     if (s.phase === "ask" || s.phase === "listening") {
@@ -619,20 +647,20 @@ export function createDrill(ctx) {
       body = `
         <section class="card dr-card">
           ${steps(1)}${head}
-          <button class="mic-btn ${listening ? "on" : ""}" data-act="${listening ? "d-stop" : "d-listen"}" aria-label="${listening ? "Detener" : "Decir la palabra"}">${ICON_MIC}</button>
-          <div class="dr-heard" id="dr-heard">${listening ? "Escuchando…" : "Toca el micrófono y di la palabra en inglés"}</div>
-          ${listening ? "" : `<button class="link-btn" data-act="d-dontknow">No me la sé</button>`}
+          <button class="mic-btn ${listening ? "on" : ""}" data-act="${listening ? "d-stop" : "d-listen"}" aria-label="${listening ? "Stop" : "Say the word"}">${ICON_MIC}</button>
+          <div class="dr-heard" id="dr-heard">${listening ? "Listening…" : "Tap the microphone and say the word"}</div>
+          ${listening ? "" : `<button class="link-btn" data-act="d-dontknow">I don't know this word</button>`}
         </section>`;
     } else if (s.phase === "self-pron") {
       body = `
         <section class="card dr-card">
           ${steps(1)}${head}
-          <p class="muted">Dila en voz alta, escucha la pronunciación y califícate.</p>
-          <button class="btn" data-act="d-speak">${ICON_SPEAK} Escuchar pronunciación</button>
+          <p class="muted">Say it out loud, listen to the pronunciation and grade yourself.</p>
+          <button class="btn" data-act="d-speak">${ICON_SPEAK} Listen</button>
           <div class="self-grades">
-            <button class="g-mal" data-act="d-self-pron" data-g="mal">Mal</button>
-            <button class="g-regular" data-act="d-self-pron" data-g="regular">Más o menos</button>
-            <button class="g-bien" data-act="d-self-pron" data-g="bien">Bien</button>
+            <button class="g-mal" data-act="d-self-pron" data-g="mal">Wrong</button>
+            <button class="g-regular" data-act="d-self-pron" data-g="regular">So-so</button>
+            <button class="g-bien" data-act="d-self-pron" data-g="bien">Good</button>
           </div>
         </section>`;
     } else if (s.phase === "meaning" || s.phase === "listening-meaning") {
@@ -640,23 +668,23 @@ export function createDrill(ctx) {
       body = `
         <section class="card dr-card">
           ${steps(2)}${head}
-          <div class="pron-line">Pronunciación: <b>${badge(s.pron.grade)}</b>${s.pron.heard ? ` · escuché “${esc(s.pron.heard)}”` : ""}</div>
-          <div class="dr-q">¿Qué significa?</div>
-          <p class="muted small">Explícalo con tus palabras, en español. No tiene que ser exacto: si lo entiendes, cuenta.</p>
+          <div class="pron-line">Pronunciation: <b>${badge(s.pron.grade)}</b>${s.pron.heard ? ` · I heard “${esc(s.pron.heard)}”` : ""}</div>
+          <div class="dr-q">What does it mean?</div>
+          <p class="muted small">Explain it in English, in your own words. It doesn't have to be perfect: if you understand it, it counts.</p>
           ${
             s.typeOnly
               ? ""
-              : `<button class="mic-btn ${listening ? "on" : ""}" data-act="${listening ? "d-stop" : "d-listen-meaning"}" aria-label="${listening ? "Detener" : "Explicar el significado"}">${ICON_MIC}</button>
-                 <div class="dr-heard" id="dr-heard">${listening ? "Escuchando… toca para terminar" : "Toca el micrófono y explícalo"}</div>`
+              : `<button class="mic-btn ${listening ? "on" : ""}" data-act="${listening ? "d-stop" : "d-listen-meaning"}" aria-label="${listening ? "Stop" : "Explain the meaning"}">${ICON_MIC}</button>
+                 <div class="dr-heard" id="dr-heard">${listening ? "Listening… tap to finish" : "Tap the microphone and explain it"}</div>`
           }
           ${
             listening
               ? ""
               : `<form class="mean-form" id="mean-form">
-                   <input name="answer" autocomplete="off" placeholder="…o escríbelo aquí" ${s.typeOnly ? "autofocus" : ""} />
-                   <button class="btn" type="submit">Comprobar</button>
+                   <input name="answer" autocomplete="off" placeholder="…or type it here" ${s.typeOnly ? "autofocus" : ""} />
+                   <button class="btn" type="submit">Check</button>
                  </form>
-                 <button class="link-btn" data-act="d-mean-dontknow">No sé qué significa</button>`
+                 <button class="link-btn" data-act="d-mean-dontknow">I don't know what it means</button>`
           }
         </section>`;
     } else if (s.phase === "confirm") {
@@ -664,48 +692,49 @@ export function createDrill(ctx) {
         <section class="card dr-card">
           ${steps(2)}${head}
           <div class="confirm-box">
-            <div class="cb-row"><span class="label">Tu respuesta</span><p>“${esc(s.meaning.answer)}”</p></div>
-            <div class="cb-row"><span class="label">Significado</span><p class="cb-mean">${esc(es)}</p></div>
-            <div class="cb-row"><span class="label">Ejemplo</span><p><i>“${esc(ex)}”</i></p></div>
+            <div class="cb-row"><span class="label">Your answer</span><p>“${esc(s.meaning.answer)}”</p></div>
+            <div class="cb-row"><span class="label">Definition</span><p class="cb-mean">${esc(def)}</p></div>
+            <div class="cb-row"><span class="label">Example</span><p><i>“${esc(ex)}”</i></p></div>
           </div>
-          <div class="dr-q small">¿Quiere decir lo mismo?</div>
-          <p class="muted small">No coincidió palabra por palabra. Si lo entendiste aunque lo dijeras diferente, marca “Sí”.</p>
+          <div class="dr-q small">Does it mean the same thing?</div>
+          <p class="muted small">Your words don't match the definition exactly. If you understood it, even if you said it differently, choose “Yes”.</p>
           <div class="self-grades">
             <button class="g-mal" data-act="d-mean" data-g="mal">No</button>
-            <button class="g-regular" data-act="d-mean" data-g="regular">Más o menos</button>
-            <button class="g-bien" data-act="d-mean" data-g="bien">Sí, lo entendí</button>
+            <button class="g-regular" data-act="d-mean" data-g="regular">Partly</button>
+            <button class="g-bien" data-act="d-mean" data-g="bien">Yes, I got it</button>
           </div>
         </section>`;
     } else {
       const r = s.result;
-      const label = { bien: "¡Muy bien!", regular: "Más o menos", mal: "Hay que practicarla" }[r.grade];
+      const label = { bien: "Great job!", regular: "Almost there", mal: "Keep practicing this one" }[r.grade];
       const fixes = (kind, cur) =>
         ["bien", "regular", "mal"]
           .filter((g) => g !== cur)
-          .map((g) => `<button class="link-btn" data-act="d-fix-${kind}" data-g="${g}">${{ bien: "bien", regular: "más o menos", mal: "mal" }[g]}</button>`)
+          .map((g) => `<button class="link-btn" data-act="d-fix-${kind}" data-g="${g}">${{ bien: "good", regular: "so-so", mal: "wrong" }[g]}</button>`)
           .join("");
       body = `
         <section class="card dr-card result r-${r.grade}">
           <div class="dr-verdict">${label}</div>
           <div class="dr-parts">
-            <div><span>Pronunciación</span><b>${badge(s.pron.grade)}</b>${s.pron.heard ? `<small>Escuché “${esc(s.pron.heard)}”</small>` : ""}</div>
-            <div><span>Significado</span><b>${badge(s.meaning.grade)}</b>${s.meaning.answer ? `<small>Dijiste “${esc(s.meaning.answer)}”</small>` : ""}</div>
+            <div><span>Pronunciation</span><b>${badge(s.pron.grade)}</b>${s.pron.heard ? `<small>I heard “${esc(s.pron.heard)}”</small>` : ""}</div>
+            <div><span>Meaning</span><b>${badge(s.meaning.grade)}</b>${s.meaning.answer ? `<small>You said “${esc(s.meaning.answer)}”</small>` : ""}</div>
           </div>
           <div class="dr-word small">${esc(word)}</div>
           <div class="dr-ipa">${esc(ipa)}</div>
           <div class="dr-say">
-            <button class="btn" data-act="d-speak">${ICON_SPEAK} Pronunciación</button>
-            <button class="btn" data-act="d-speak-slow">🐢 Lento</button>
+            <button class="btn" data-act="d-speak">${ICON_SPEAK} Listen</button>
+            <button class="btn" data-act="d-speak-slow">🐢 Slow</button>
           </div>
-          <div class="dr-meaning">${esc(es)}</div>
+          <div class="dr-def-label label">Definition</div>
+          <div class="dr-meaning">${esc(def)}</div>
           <div class="dr-example">
             <span>“${esc(ex)}”</span>
-            <button class="icon-btn" data-act="d-speak-ex" aria-label="Escuchar ejemplo">${ICON_SPEAK}</button>
+            <button class="icon-btn" data-act="d-speak-ex" aria-label="Listen to the example">${ICON_SPEAK}</button>
           </div>
           <p class="muted small">${nextLabel(r.patch)}</p>
-          <div class="dr-fix">Corregir pronunciación: ${fixes("pron", s.pron.grade)}</div>
-          <div class="dr-fix">Corregir significado: ${fixes("mean", s.meaning.grade)}</div>
-          <button class="btn primary block big-start" data-act="d-next">Siguiente palabra →</button>
+          <div class="dr-fix">Change pronunciation grade: ${fixes("pron", s.pron.grade)}</div>
+          <div class="dr-fix">Change meaning grade: ${fixes("mean", s.meaning.grade)}</div>
+          <button class="btn primary block big-start" data-act="d-next">Next word →</button>
         </section>`;
     }
     return top + body;
@@ -717,7 +746,7 @@ export function createDrill(ctx) {
     f?.addEventListener("submit", (e) => {
       e.preventDefault();
       const v = f.answer.value.trim();
-      if (!v) return toast("Escribe qué significa, o toca “No sé qué significa”.");
+      if (!v) return toast("Type what it means, or tap “I don't know what it means”.");
       evaluateMeaning(v);
     });
   }
@@ -725,20 +754,20 @@ export function createDrill(ctx) {
   async function makeTask() {
     try {
       const row = await state.store.createTask({
-        name: "Vocabulario en inglés (20 min)",
+        name: "English vocabulary (20 min)",
         area: "idioma",
         days: [0, 1, 2, 3, 4, 5, 6],
-        min_version: "10 minutos",
+        min_version: "10 minutes",
         auto_check: "vocab",
         start_date: ymd(),
         sort: state.tasks.length,
       });
       state.tasks.push(row);
-      toast("Tarea creada: se marca sola con el cronómetro ✔");
+      toast("Task created: the timer will check it off for you ✔");
       ctx.onTimeChange(ymd(), todaySec());
       ctx.rerender();
     } catch (e) {
-      toast("No se pudo crear: " + e.message, 4500);
+      toast("Couldn't create it: " + e.message, 4500);
     }
   }
 
