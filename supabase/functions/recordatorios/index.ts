@@ -118,16 +118,22 @@ const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
 async function getVapid() {
-  const { data } = await sb.from("app_secrets").select("value").eq("name", "vapid").maybeSingle();
-  if (data?.value) return data.value;
+  const first = await sb.from("app_secrets").select("value").eq("name", "vapid").maybeSingle();
+  if (first.error) throw new Error("app_secrets: " + first.error.message + " · claves: " + envKeyNames());
+  if (first.data?.value) return first.data.value;
   const keys = await generateVapidKeys();
   const { error } = await sb.from("app_secrets").insert({ name: "vapid", value: keys });
   if (error) {
     // otra ejecución pudo crearlas al mismo tiempo
     const again = await sb.from("app_secrets").select("value").eq("name", "vapid").single();
+    if (again.error) throw new Error("app_secrets: " + error.message);
     return again.data.value;
   }
   return keys;
+}
+// Solo nombres (nunca valores) para diagnosticar la configuración.
+function envKeyNames() {
+  return Object.keys(Deno.env.toObject()).filter((k) => k.startsWith("SUPABASE")).join(",");
 }
 
 function localNow(tz) {
