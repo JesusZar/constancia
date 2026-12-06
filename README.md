@@ -19,7 +19,9 @@ js/streaks.js         lógica de fechas y rachas
 js/app.js             pantallas e interacción
 sw.js                 service worker (abre sin conexión)
 manifest.webmanifest  datos para instalar la app
-supabase/schema.sql   tablas + seguridad (RLS)
+supabase/schema.sql   tablas + seguridad (RLS), fase 1
+supabase/fase2.sql    audios: tabla, ajustes y almacenamiento privado
+js/voice.js           pantalla Voz (grabadora y comparación)
 ```
 
 ## Seguridad

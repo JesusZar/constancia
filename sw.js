@@ -1,7 +1,7 @@
 // Service worker: permite abrir la app aunque la conexión sea mala.
 // Estrategia "red primero": si hay internet, siempre obtienes la versión más nueva;
 // si no, usa la copia guardada.
-const CACHE = "constancia-v1";
+const CACHE = "constancia-v2";
 const SHELL = [
   "./",
   "index.html",
@@ -9,6 +9,7 @@ const SHELL = [
   "js/app.js",
   "js/store.js",
   "js/streaks.js",
+  "js/voice.js",
   "js/config.js",
   "manifest.webmanifest",
   "icons/icon-192.png",

@@ -29,6 +29,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="16" rx="3"/><path d="M3.5 9.5h17M8 2.5v4M16 2.5v4M8.5 14.5l2.2 2.2 4.8-4.7"/></svg>
       <span>Hoy</span>
     </button>
+    <button data-view="voz" aria-label="Voz">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
+      <span>Voz</span>
+    </button>
     <button data-view="rachas" aria-label="Rachas">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.5c-4 0-7-2.8-7-6.6 0-3.6 2.6-5.6 3.9-8.9.3-.8 1.3-.9 1.8-.2 1 1.4 1.5 2.9 1.5 4.4 1.1-.6 1.9-1.8 2.2-3 .2-.7 1.1-.9 1.6-.3 1.7 2.1 3 4.6 3 7.6 0 4.1-3 7-7 7z"/></svg>
       <span>Rachas</span>
@@ -71,12 +75,37 @@
         <input name="min_version" maxlength="80" autocomplete="off" placeholder="Ej. 5 tarjetas" />
       </label>
 
+      <label class="check-field">
+        <input type="checkbox" name="auto_audio" />
+        <span>🎙️ Se marca sola cuando guardas un audio en <b>Voz</b></span>
+      </label>
+
       <p class="form-error" id="form-error" hidden></p>
 
       <div class="dlg-actions">
         <button type="button" class="btn danger" id="archive-btn" hidden>Archivar</button>
         <span class="spacer"></span>
         <button type="button" class="btn" id="cancel-btn">Cancelar</button>
+        <button type="submit" class="btn primary">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="voice-dialog">
+    <form id="voice-form" novalidate>
+      <h2>Ajustes de voz</h2>
+      <label class="field">
+        <span>Idioma que estás aprendiendo</span>
+        <input name="language" maxlength="40" autocomplete="off" placeholder="Ej. inglés" />
+      </label>
+      <label class="field">
+        <span>Texto de lectura mensual <small>(un párrafo, en ese idioma)</small></span>
+        <textarea name="reading_text" rows="6" maxlength="2000"
+          placeholder="Pega aquí un párrafo corto. Léelo en voz alta una vez al mes para comparar tu pronunciación."></textarea>
+      </label>
+      <div class="dlg-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="voice-cancel">Cancelar</button>
         <button type="submit" class="btn primary">Guardar</button>
       </div>
     </form>

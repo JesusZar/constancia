@@ -94,7 +94,102 @@ function supabaseStore(sb) {
         );
       }
     },
+
+    // ---------- Fase 2: audios ----------
+    async listRecordings() {
+      return check(
+        await sb.from("recordings").select("*").order("created_at", { ascending: false }).limit(1000)
+      );
+    },
+    async saveRecording({ day, kind, topic, duration_sec, blob, mime }) {
+      const { data } = await sb.auth.getSession();
+      const uid = data.session?.user?.id;
+      if (!uid) throw new Error("Sesión expirada. Vuelve a entrar.");
+      const path = `${uid}/${day}_${Date.now()}.${extFor(mime)}`;
+      const up = await sb.storage.from(AUDIO_BUCKET).upload(path, blob, { contentType: mime, upsert: false });
+      if (up.error) throw new Error(up.error.message);
+      const res = await sb
+        .from("recordings")
+        .insert({ day, kind, topic, duration_sec, path, mime })
+        .select()
+        .single();
+      if (res.error) {
+        await sb.storage.from(AUDIO_BUCKET).remove([path]);
+        throw new Error(res.error.message);
+      }
+      return res.data;
+    },
+    // Enlaces temporales (6 h) para reproducir: el almacenamiento es privado.
+    async audioUrls(recs) {
+      const out = {};
+      const now = Date.now();
+      const missing = recs.filter((r) => !(urlCache.get(r.id)?.exp > now + 60_000));
+      for (let i = 0; i < missing.length; i += 100) {
+        const batch = missing.slice(i, i + 100);
+        const { data, error } = await sb.storage
+          .from(AUDIO_BUCKET)
+          .createSignedUrls(batch.map((r) => r.path), 6 * 3600);
+        if (error) throw new Error(error.message);
+        data.forEach((d, j) => {
+          if (d.signedUrl) urlCache.set(batch[j].id, { url: d.signedUrl, exp: now + 6 * 3600_000 });
+        });
+      }
+      for (const r of recs) if (urlCache.has(r.id)) out[r.id] = urlCache.get(r.id).url;
+      return out;
+    },
+    async deleteRecording(rec) {
+      const rm = await sb.storage.from(AUDIO_BUCKET).remove([rec.path]);
+      if (rm.error) throw new Error(rm.error.message);
+      check(await sb.from("recordings").delete().eq("id", rec.id));
+      urlCache.delete(rec.id);
+    },
+    async getSettings() {
+      return check(await sb.from("user_settings").select("*").maybeSingle()) || {};
+    },
+    async saveSettings(s) {
+      const { data } = await sb.auth.getSession();
+      return check(
+        await sb
+          .from("user_settings")
+          .upsert(
+            { user_id: data.session?.user?.id, ...s, updated_at: new Date().toISOString() },
+            { onConflict: "user_id" }
+          )
+          .select()
+          .single()
+      );
+    },
   };
+}
+
+const AUDIO_BUCKET = "audios";
+const urlCache = new Map();
+
+function extFor(mime) {
+  if (mime.includes("mp4") || mime.includes("aac")) return "m4a";
+  if (mime.includes("webm")) return "webm";
+  if (mime.includes("ogg")) return "ogg";
+  if (mime.includes("mpeg")) return "mp3";
+  return "audio";
+}
+
+// IndexedDB para guardar los audios en modo demo
+function idb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open("constancia-demo", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("blobs");
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function idbDo(mode, fn) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("blobs", mode);
+    const req = fn(tx.objectStore("blobs"));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = () => reject(tx.error);
+  });
 }
 
 // ---------------------------------------------------------------
@@ -117,6 +212,7 @@ function localStore() {
     }
   };
   let db = load();
+  const localUrls = new Map();
   const uid = () =>
     crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
 
@@ -160,6 +256,50 @@ function localStore() {
       db.checks = db.checks.filter((c) => !(c.task_id === taskId && c.day === day));
       if (kind) db.checks.push({ task_id: taskId, day, kind });
       save(db);
+    },
+
+    async listRecordings() {
+      return [...(db.recordings || [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    },
+    async saveRecording({ day, kind, topic, duration_sec, blob, mime }) {
+      const row = {
+        id: uid(),
+        day,
+        kind,
+        topic,
+        duration_sec,
+        mime,
+        path: "local",
+        created_at: new Date().toISOString(),
+      };
+      await idbDo("readwrite", (s) => s.put(blob, row.id));
+      db.recordings = [...(db.recordings || []), row];
+      save(db);
+      return row;
+    },
+    async audioUrls(recs) {
+      const out = {};
+      for (const r of recs) {
+        if (!localUrls.has(r.id)) {
+          const blob = await idbDo("readonly", (s) => s.get(r.id));
+          if (blob) localUrls.set(r.id, URL.createObjectURL(blob));
+        }
+        if (localUrls.has(r.id)) out[r.id] = localUrls.get(r.id);
+      }
+      return out;
+    },
+    async deleteRecording(rec) {
+      await idbDo("readwrite", (s) => s.delete(rec.id));
+      db.recordings = (db.recordings || []).filter((r) => r.id !== rec.id);
+      save(db);
+    },
+    async getSettings() {
+      return db.settings || {};
+    },
+    async saveSettings(s) {
+      db.settings = { ...(db.settings || {}), ...s };
+      save(db);
+      return db.settings;
     },
   };
 }

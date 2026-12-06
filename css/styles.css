@@ -340,3 +340,107 @@ dialog h2 { font-size: 20px; margin-bottom: 16px; }
 @media (min-width: 700px) {
   #app { padding-top: 32px; }
 }
+
+/* ============================================================
+   Fase 2 — Voz
+   ============================================================ */
+#tabbar button { max-width: 120px; }
+
+.check-field {
+  display: flex; gap: 10px; align-items: flex-start;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 12px; margin: 0 0 14px; font-size: 14px; cursor: pointer;
+}
+.check-field input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--idioma); flex: none; }
+
+.field textarea {
+  width: 100%; padding: 12px 14px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+  font: inherit; font-size: 16px; resize: vertical;
+}
+.field textarea:focus { outline: 2px solid var(--idioma); outline-offset: 1px; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; align-self: flex-start;
+  margin-top: 4px; padding: 3px 9px 3px 7px; border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--idioma) 35%, transparent);
+  background: var(--idioma-soft); color: var(--idioma);
+  font-size: 12px; font-weight: 700;
+}
+.chip svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+
+.v-card { --accent: var(--idioma); }
+.v-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--bg); padding: 4px; border-radius: 12px; margin-bottom: 14px; }
+.v-seg button { border: 0; background: transparent; padding: 8px; border-radius: 9px; font-weight: 600; color: var(--ink-2); }
+.v-seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+.v-seg button:disabled { opacity: 0.5; }
+.v-seg.small button { padding: 6px; font-size: 14px; }
+
+.v-topic { text-align: center; padding: 4px 6px 10px; }
+.v-topic p { font-size: 20px; font-weight: 700; line-height: 1.3; margin: 6px 0; }
+.v-topic p.muted { font-size: 15px; font-weight: 400; }
+.v-sub { color: var(--ink-2); font-size: 14px; }
+.v-reading {
+  text-align: left; max-height: 170px; overflow: auto; margin: 8px 0 4px;
+  background: var(--bg); border-radius: 12px; padding: 12px 14px;
+  font-size: 16px; line-height: 1.55; white-space: pre-wrap;
+}
+.muted { color: var(--ink-2); }
+.small { font-size: 13px; }
+.ok-text { color: var(--ok); }
+.link-btn { background: none; border: 0; color: var(--idioma); font-weight: 600; padding: 6px 8px; margin-top: 2px; }
+
+.rec-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 0 4px; }
+.rec-btn {
+  position: relative; width: 112px; height: 112px; border-radius: 50%;
+  border: 0; background: transparent; padding: 0; display: grid; place-items: center;
+}
+.rec-ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.rec-ring circle { fill: none; stroke-width: 6; }
+.rec-ring .track { stroke: var(--line); }
+.rec-ring .prog { stroke: var(--danger); stroke-linecap: round; transition: stroke-dashoffset 0.1s linear; }
+.rec-icon {
+  width: 84px; height: 84px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--danger); color: #fff; box-shadow: 0 6px 20px color-mix(in srgb, var(--danger) 35%, transparent);
+  transition: transform 0.15s;
+}
+.rec-btn:active .rec-icon { transform: scale(0.94); }
+.rec-icon svg { width: 38px; height: 38px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.rec-btn.on .rec-icon svg { fill: currentColor; stroke: none; width: 30px; height: 30px; }
+.rec-btn.on .rec-icon { animation: recpulse 1.4s ease-in-out infinite; }
+@keyframes recpulse { 50% { box-shadow: 0 0 0 10px color-mix(in srgb, var(--danger) 18%, transparent); } }
+.rec-time { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 18px; }
+.rec-hint { color: var(--ink-2); font-size: 14px; text-align: center; }
+.meter { display: flex; align-items: center; gap: 3px; height: 40px; width: 100%; max-width: 300px; }
+.meter i { flex: 1; height: 100%; border-radius: 3px; background: var(--idioma); transform: scaleY(0.08); transition: transform 0.08s; }
+
+.v-preview { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
+.v-preview audio { width: 100%; }
+.v-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.v-actions .btn { padding: 12px; }
+
+.v-compare { display: grid; gap: 8px; }
+.v-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.v-compare .v-row { background: var(--bg); border-radius: 14px; padding: 10px 12px; }
+.v-row-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.v-row-text .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.v-row-text .min { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.play-btn {
+  width: 40px; height: 40px; border-radius: 50%; flex: none; border: 0; padding: 0;
+  background: var(--idioma); color: #fff; display: grid; place-items: center;
+}
+.play-btn svg { width: 18px; height: 18px; fill: currentColor; }
+.play-btn.playing { background: var(--ink); color: var(--bg); }
+.dur { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 14px; flex: none; }
+.icon-btn.trash { width: 34px; height: 34px; display: grid; place-items: center; padding: 0; color: var(--ink-2); }
+.icon-btn.trash svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.badge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; }
+.badge.libre { background: var(--idioma-soft); color: var(--idioma); }
+.badge.lectura { background: var(--fisico-soft); color: var(--fisico); }
+.v-month { margin-bottom: 14px; }
+.v-month .label { margin: 0 4px 6px; }
+.v-list { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); }
+.v-list .v-row { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.v-list .v-row:last-child { border-bottom: 0; }
+.small-empty { padding: 18px; }
+.small-empty p { margin: 0; }

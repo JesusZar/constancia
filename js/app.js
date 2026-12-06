@@ -1,4 +1,5 @@
 import { createStore } from "./store.js";
+import { createVoice } from "./voice.js";
 import {
   ymd,
   addDays,
@@ -26,12 +27,14 @@ const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
 const TEMPLATE = [
   { name: "Tarjetas de vocabulario", area: "idioma", days: ALL_DAYS, min_version: "5 tarjetas" },
   { name: "Escuchar podcast o video en el idioma", area: "idioma", days: ALL_DAYS, min_version: "5 minutos" },
-  { name: "Hablar 1 minuto en voz alta", area: "idioma", days: ALL_DAYS, min_version: "30 segundos" },
+  { name: "Hablar 1 minuto en voz alta", area: "idioma", days: ALL_DAYS, min_version: "30 segundos", auto_check: "audio" },
   { name: "Entrenamiento", area: "fisico", days: [1, 2, 3, 4, 5], min_version: "10 min de movilidad" },
   { name: "Caminar 8,000 pasos", area: "fisico", days: ALL_DAYS, min_version: "15 min caminando" },
   { name: "Tomar 2 L de agua", area: "fisico", days: ALL_DAYS, min_version: null },
 ];
 
+const ICON_MIC_SMALL =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>';
 const ICON_CHECK =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
@@ -100,6 +103,37 @@ function toast(msg, ms = 2600) {
 }
 
 // ---------------------------------------------------------------
+// Voz (fase 2)
+// ---------------------------------------------------------------
+const voice = createVoice({
+  state,
+  toast,
+  esc,
+  rerender: () => render(),
+  onAudioSaved: (day) => autoCheck("audio", day),
+});
+
+// Marca sola las tareas configuradas para completarse con un audio.
+async function autoCheck(kind, day) {
+  const marked = [];
+  for (const t of state.tasks) {
+    if (t.auto_check !== kind || !isScheduled(t, day)) continue;
+    const key = checkKey(t.id, day);
+    if (state.checks.get(key) === "full") continue;
+    const prev = state.checks.get(key);
+    state.checks.set(key, "full");
+    try {
+      await state.store.setCheck(t.id, day, "full");
+      marked.push(t.name);
+    } catch {
+      if (prev) state.checks.set(key, prev);
+      else state.checks.delete(key);
+    }
+  }
+  if (marked.length) toast(`🎙️ Audio guardado · ✔ ${marked.join(", ")}`, 3500);
+}
+
+// ---------------------------------------------------------------
 // Datos
 // ---------------------------------------------------------------
 async function loadData() {
@@ -107,6 +141,7 @@ async function loadData() {
     const [tasks, checks] = await Promise.all([
       state.store.listTasks(),
       state.store.listChecks(),
+      voice.load(),
     ]);
     state.tasks = tasks;
     state.checks = buildCheckMap(checks);
@@ -121,6 +156,7 @@ async function setUser(user) {
   state.user = user;
   const id = user?.id ?? (user ? "demo" : null);
   if (!user) {
+    voice.reset();
     state.tasks = [];
     state.checks = new Map();
     state.loadedFor = null;
@@ -144,6 +180,7 @@ function render() {
     b.classList.toggle("active", b.dataset.view === state.view);
   }
   if (state.view === "hoy") renderHoy();
+  else if (state.view === "voz") $app.innerHTML = demoBanner() + voice.render();
   else if (state.view === "rachas") renderRachas();
   else renderTareas();
 }
@@ -313,6 +350,11 @@ function areaSection(area, day) {
               <div class="task-text">
                 <span class="name">${esc(t.name)}</span>
                 ${t.min_version ? `<span class="min">Mínimo: ${esc(t.min_version)}</span>` : ""}
+                ${
+                  t.auto_check === "audio" && !kind && day === today()
+                    ? `<button class="chip" data-act="go-voz">${ICON_MIC_SMALL} Grabar en Voz</button>`
+                    : ""
+                }
               </div>
               ${
                 t.min_version
@@ -508,7 +550,7 @@ function renderTareas() {
                 <button class="task-row" data-act="edit-task" data-id="${t.id}">
                   <span class="task-text">
                     <span class="name">${esc(t.name)}</span>
-                    <span class="min">${daysSummary(t.days)}${t.min_version ? " · Mínimo: " + esc(t.min_version) : ""}</span>
+                    <span class="min">${daysSummary(t.days)}${t.min_version ? " · Mínimo: " + esc(t.min_version) : ""}${t.auto_check === "audio" ? " · 🎙️ se marca con un audio" : ""}</span>
                   </span>
                   <span class="chev">›</span>
                 </button>
@@ -558,6 +600,7 @@ function openTaskDialog(task = null) {
     r.checked = r.value === (task?.area ?? "idioma");
   }
   setDays(task?.days ?? ALL_DAYS);
+  $form.auto_audio.checked = task?.auto_check === "audio";
   document.getElementById("archive-btn").hidden = !task;
   document.getElementById("form-error").hidden = true;
   $dialog.showModal();
@@ -593,6 +636,7 @@ $form.addEventListener("submit", async (e) => {
   const area = $form.querySelector('input[name="area"]:checked').value;
   const days = [...$form.querySelectorAll('input[name="days"]:checked')].map((c) => Number(c.value)).sort();
   const min_version = $form.min_version.value.trim() || null;
+  const auto_check = $form.auto_audio.checked ? "audio" : null;
 
   if (!name) {
     err.textContent = "Escribe un nombre.";
@@ -613,6 +657,7 @@ $form.addEventListener("submit", async (e) => {
         area,
         days,
         min_version,
+        auto_check,
         start_date: t0,
         sort: state.tasks.length,
       });
@@ -631,6 +676,7 @@ $form.addEventListener("submit", async (e) => {
           area,
           days,
           min_version,
+          auto_check,
           start_date: t0,
           sort: t.sort,
         });
@@ -641,7 +687,7 @@ $form.addEventListener("submit", async (e) => {
           state.checks.set(checkKey(row.id, t0), todayKind);
         }
       } else {
-        const row = await state.store.updateTask(t.id, { name, area, days, min_version });
+        const row = await state.store.updateTask(t.id, { name, area, days, min_version, auto_check });
         Object.assign(t, row);
       }
       toast("Cambios guardados");
@@ -661,6 +707,12 @@ $app.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]");
   if (!el) return;
   const act = el.dataset.act;
+  if (act.startsWith("v-")) return voice.handle(el, act);
+  if (act === "go-voz") {
+    state.view = "voz";
+    render();
+    return window.scrollTo({ top: 0 });
+  }
   if (act === "toggle") return toggleCheck(el.dataset.id, el.dataset.kind);
   if (act === "prev-day") {
     state.day = addDays(state.day, -1);
@@ -699,6 +751,7 @@ $app.addEventListener("click", async (e) => {
 $tabbar.addEventListener("click", (e) => {
   const b = e.target.closest("[data-view]");
   if (!b) return;
+  if (state.view === "voz" && b.dataset.view !== "voz") voice.onLeave();
   state.view = b.dataset.view;
   if (state.view === "hoy") state.day = today();
   render();
