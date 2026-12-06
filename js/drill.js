@@ -1,7 +1,8 @@
 // Práctica diaria: las 1500 palabras más usadas del inglés.
-// Muestra una palabra, escucha cómo la dices (reconocimiento de voz del
-// sistema), la califica (bien / más o menos / mal), enseña significado,
-// ejemplo y pronunciación, y programa el siguiente repaso.
+// 1) Dices la palabra en inglés: se califica la pronunciación.
+// 2) Explicas qué significa (voz en español o escrito): se compara con el
+//    significado y, si no coincide palabra por palabra, tú confirmas.
+// La calificación final es la menor de las dos y programa el repaso.
 // Cuenta el tiempo: 10 min = versión mínima, 20 min = tarea completa.
 import { ymd, addDays, parseYmd } from "./streaks.js";
 
@@ -135,6 +136,44 @@ export function scheduleWord(p, grade, today = ymd()) {
     last_grade: grade,
     due: addDays(today, iv),
   };
+}
+
+// ---------- Comparar tu explicación con el significado ----------
+const STOP_ES = new Set(
+  "el la los las un una unos unas de del a al y o u que es en por para con sin se lo le les su sus mi mis tu tus como cuando donde algo alguien cosa cosas hacer ser estar muy mas pues este esta esto eso esa ese es son significa significado quiere decir dice creo pienso seria osea sea tipo como cuando alguna algun yo tu el ella nos ellos me te si no ya cuando porque pero entonces bueno ehh eh este".split(" ")
+);
+function normEs(s) {
+  return (s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9ñ ]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function stemEs(w) {
+  const suf = ["amientos", "imientos", "amiento", "imiento", "aciones", "iciones", "mente", "acion", "icion", "ando", "iendo", "yendo", "aron", "ieron", "aban", "ados", "idos", "adas", "idas", "aba", "ado", "ido", "ada", "ida", "ar", "er", "ir", "es", "os", "as", "o", "a", "e", "s"];
+  for (const x of suf) if (w.endsWith(x) && w.length - x.length >= 3) return w.slice(0, -x.length);
+  return w;
+}
+const contentStems = (text) =>
+  normEs(text)
+    .split(" ")
+    .filter((t) => t.length > 1 && !STOP_ES.has(t))
+    .map(stemEs);
+
+export function meaningMatches(meaning, answer) {
+  const target = new Set(contentStems(meaning.replace(/\(([^)]*)\)/g, " $1 ")));
+  const said = contentStems(answer);
+  for (const a of said) {
+    for (const t of target) {
+      if (a === t) return true;
+      const short = a.length < t.length ? a : t;
+      const long = a.length < t.length ? t : a;
+      if (short.length >= 4 && long.startsWith(short)) return true;
+    }
+  }
+  return false;
 }
 
 export function createDrill(ctx) {
@@ -322,6 +361,9 @@ export function createDrill(ctx) {
     s.current = s.queue.shift();
     s.phase = "ask";
     s.result = null;
+    s.pron = null;
+    s.meaning = null;
+    s.typeOnly = false;
     ctx.rerender();
   }
 
@@ -332,79 +374,146 @@ export function createDrill(ctx) {
     return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
   }
 
-  function startListening() {
+  // Escucha con el reconocimiento de voz del sistema.
+  // onDone(alternativas, textoCompleto, error)
+  function listen(lang, maxMs, onDone) {
     const s = d.s;
-    if (!s || s.phase !== "ask") return;
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      s.phase = "self";
-      return ctx.rerender();
-    }
+    if (!SR) return false;
     window.speechSynthesis?.cancel();
     const r = new SR();
-    r.lang = "en-US";
+    const long = lang !== "en-US";
+    r.lang = lang;
     r.interimResults = true;
-    r.continuous = false;
-    r.maxAlternatives = 5;
+    r.continuous = long;
+    r.maxAlternatives = long ? 1 : 5;
     const alts = [];
+    const finals = [];
     let interim = "";
+    let err = null;
     r.onresult = (e) => {
+      interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i];
         if (res.isFinal) {
-          for (let k = 0; k < res.length; k++) alts.push({ text: res[k].transcript, confidence: res[k].confidence || 0 });
-        } else interim = res[0].transcript;
+          finals.push(res[0].transcript.trim());
+          if (!long) for (let k = 0; k < res.length; k++) alts.push({ text: res[k].transcript, confidence: res[k].confidence || 0 });
+        } else interim += res[0].transcript;
       }
       const el = document.getElementById("dr-heard");
-      if (el) el.textContent = alts[0]?.text || interim || "…";
+      if (el) el.textContent = [...finals, interim].join(" ").trim() || "…";
     };
     r.onerror = (e) => {
-      s.srError = e.error;
+      err = e.error;
     };
     r.onend = () => {
       clearTimeout(s.listenTimer);
-      if (d.s !== s || s.phase !== "listening") return;
-      if (!alts.length && interim) alts.push({ text: interim, confidence: 0 });
-      if (s.srError === "not-allowed" || s.srError === "service-not-allowed") {
-        toast("Necesito permiso de micrófono y reconocimiento de voz. Mientras tanto, califícate tú.", 5000);
-        s.phase = "self";
-        return ctx.rerender();
-      }
-      const entry = d.byWord.get(s.current);
-      const { grade, heard } = gradeSpeech(entry, alts);
-      if (!grade) {
-        s.phase = "ask";
-        toast("No te escuché. Toca el micrófono y di la palabra en voz alta.");
-        return ctx.rerender();
-      }
-      applyGrade(grade, heard);
+      if (d.s !== s || s.recognizer !== r) return;
+      s.recognizer = null;
+      if (!alts.length && !long && interim) alts.push({ text: interim, confidence: 0 });
+      const text = [...finals, interim].join(" ").replace(/\s+/g, " ").trim();
+      onDone(alts, text, err === "not-allowed" || err === "service-not-allowed" ? "denied" : null);
     };
     s.recognizer = r;
-    s.srError = null;
-    s.phase = "listening";
-    ctx.rerender();
     try {
       r.start();
     } catch {
-      s.phase = "self";
-      return ctx.rerender();
+      s.recognizer = null;
+      return false;
     }
-    s.listenTimer = setTimeout(() => stopListening(), LISTEN_MAX);
+    s.listenTimer = setTimeout(() => stopListening(), maxMs);
+    return true;
   }
 
   function stopListening(abort = false) {
     const s = d.s;
     if (!s?.recognizer) return;
     clearTimeout(s.listenTimer);
+    const r = s.recognizer;
     try {
-      abort ? s.recognizer.abort() : s.recognizer.stop();
+      abort ? r.abort() : r.stop();
     } catch {
       /* ya terminó */
     }
     if (abort) s.recognizer = null;
   }
 
-  async function applyGrade(grade, heard = null, { override = false } = {}) {
+  // ---------- Paso 1: pronunciación ----------
+  function startPron() {
+    const s = d.s;
+    if (!s || s.phase !== "ask") return;
+    const ok = listen("en-US", LISTEN_MAX, (alts, _text, err) => {
+      if (err === "denied") {
+        toast("Necesito permiso de micrófono y reconocimiento de voz. Mientras tanto, califícate tú.", 5000);
+        s.phase = "self-pron";
+        return ctx.rerender();
+      }
+      const { grade, heard } = gradeSpeech(d.byWord.get(s.current), alts);
+      if (!grade) {
+        s.phase = "ask";
+        toast("No te escuché. Toca el micrófono y di la palabra en voz alta.");
+        return ctx.rerender();
+      }
+      s.pron = { grade, heard };
+      s.phase = "meaning";
+      ctx.rerender();
+    });
+    if (!ok) {
+      s.phase = "self-pron";
+      return ctx.rerender();
+    }
+    s.phase = "listening";
+    ctx.rerender();
+  }
+
+  // ---------- Paso 2: significado ----------
+  function startMeaning() {
+    const s = d.s;
+    if (!s || s.phase !== "meaning") return;
+    const ok = listen("es-MX", 12000, (_alts, text, err) => {
+      if (err === "denied") {
+        toast("No tengo permiso de reconocimiento de voz: escribe tu respuesta.", 4500);
+        s.phase = "meaning";
+        s.typeOnly = true;
+        return ctx.rerender();
+      }
+      if (!text) {
+        s.phase = "meaning";
+        toast("No te escuché. Explica en español qué significa, o escríbelo.");
+        return ctx.rerender();
+      }
+      evaluateMeaning(text);
+    });
+    if (!ok) {
+      s.typeOnly = true;
+      return ctx.rerender();
+    }
+    s.phase = "listening-meaning";
+    ctx.rerender();
+  }
+
+  function evaluateMeaning(answer) {
+    const s = d.s;
+    const entry = d.byWord.get(s.current);
+    if (meaningMatches(entry[2], answer)) {
+      s.meaning = { grade: "bien", answer, auto: true };
+      return finish();
+    }
+    // No coincidió con las palabras de la definición: tú decides si es lo mismo.
+    s.meaning = { grade: null, answer, auto: false };
+    s.phase = "confirm";
+    ctx.rerender();
+  }
+
+  const RANK = { mal: 0, regular: 1, bien: 2 };
+  const worst = (a, b) => (RANK[a] <= RANK[b] ? a : b);
+
+  function finish({ override = false } = {}) {
+    const s = d.s;
+    applyGrade(worst(s.pron.grade, s.meaning.grade), { override });
+  }
+
+  async function applyGrade(grade, { override = false } = {}) {
     const s = d.s;
     const word = s.current;
     const prev = override ? s.result?.prevProgress : d.progress.get(word);
@@ -413,7 +522,7 @@ export function createDrill(ctx) {
     else s.count++;
     s.tally[grade]++;
     s.phase = "result";
-    s.result = { grade, heard: override ? s.result?.heard : heard, prevProgress: prev, patch };
+    s.result = { grade, prevProgress: prev, patch };
     d.progress.set(word, { ...(prev || {}), word, ...patch });
     // Si salió mal, vuelve a aparecer en unas cuantas palabras
     s.queue = s.queue.filter((w) => w !== word);
@@ -480,6 +589,10 @@ export function createDrill(ctx) {
     return `<button class="btn block" data-act="d-make-task">Crear la tarea “Vocabulario 20 min” vinculada a este cronómetro</button>`;
   }
 
+  function badge(g) {
+    return { bien: "🟢 Bien", regular: "🟡 Más o menos", mal: "🔴 Mal" }[g] || "";
+  }
+
   function renderSession() {
     const s = d.s;
     const sec = todaySec();
@@ -494,35 +607,90 @@ export function createDrill(ctx) {
       </div>
       <div class="dr-bar-wrap"><div class="bar"><div id="dr-bar" style="width:${Math.min(100, (sec / GOAL_SEC) * 100)}%"></div></div><i class="mark10"></i></div>
       <div class="dr-tally"><span class="t-bien">✔ ${s.tally.bien}</span><span class="t-regular">≈ ${s.tally.regular}</span><span class="t-mal">✗ ${s.tally.mal}</span></div>`;
+    const head = `
+      <div class="dr-rank">#${rank} de 1500 ${p ? `· vista ${p.seen} ${p.seen === 1 ? "vez" : "veces"}` : "· nueva"}</div>
+      <div class="dr-word ${s.phase === "ask" || s.phase === "listening" || s.phase === "self-pron" ? "" : "small"}">${esc(word)}</div>`;
+    const steps = (n) => `
+      <div class="dr-steps"><span class="${n === 1 ? "on" : "done"}">1 · Pronunciación</span><span class="${n === 2 ? "on" : ""}">2 · Significado</span></div>`;
 
     let body;
-    if (s.phase === "ask" || s.phase === "listening" || s.phase === "self") {
+    if (s.phase === "ask" || s.phase === "listening") {
       const listening = s.phase === "listening";
       body = `
         <section class="card dr-card">
-          <div class="dr-rank">#${rank} de 1500 ${p ? `· vista ${p.seen} ${p.seen === 1 ? "vez" : "veces"}` : "· nueva"}</div>
-          <div class="dr-word">${esc(word)}</div>
+          ${steps(1)}${head}
+          <button class="mic-btn ${listening ? "on" : ""}" data-act="${listening ? "d-stop" : "d-listen"}" aria-label="${listening ? "Detener" : "Decir la palabra"}">${ICON_MIC}</button>
+          <div class="dr-heard" id="dr-heard">${listening ? "Escuchando…" : "Toca el micrófono y di la palabra en inglés"}</div>
+          ${listening ? "" : `<button class="link-btn" data-act="d-dontknow">No me la sé</button>`}
+        </section>`;
+    } else if (s.phase === "self-pron") {
+      body = `
+        <section class="card dr-card">
+          ${steps(1)}${head}
+          <p class="muted">Dila en voz alta, escucha la pronunciación y califícate.</p>
+          <button class="btn" data-act="d-speak">${ICON_SPEAK} Escuchar pronunciación</button>
+          <div class="self-grades">
+            <button class="g-mal" data-act="d-self-pron" data-g="mal">Mal</button>
+            <button class="g-regular" data-act="d-self-pron" data-g="regular">Más o menos</button>
+            <button class="g-bien" data-act="d-self-pron" data-g="bien">Bien</button>
+          </div>
+        </section>`;
+    } else if (s.phase === "meaning" || s.phase === "listening-meaning") {
+      const listening = s.phase === "listening-meaning";
+      body = `
+        <section class="card dr-card">
+          ${steps(2)}${head}
+          <div class="pron-line">Pronunciación: <b>${badge(s.pron.grade)}</b>${s.pron.heard ? ` · escuché “${esc(s.pron.heard)}”` : ""}</div>
+          <div class="dr-q">¿Qué significa?</div>
+          <p class="muted small">Explícalo con tus palabras, en español. No tiene que ser exacto: si lo entiendes, cuenta.</p>
           ${
-            s.phase === "self"
-              ? `<p class="muted">Dila en voz alta, luego escucha la pronunciación y califícate.</p>
-                 <button class="btn" data-act="d-speak">${ICON_SPEAK} Escuchar pronunciación</button>
-                 <div class="self-grades">
-                   <button class="g-mal" data-act="d-grade" data-g="mal">Mal</button>
-                   <button class="g-regular" data-act="d-grade" data-g="regular">Más o menos</button>
-                   <button class="g-bien" data-act="d-grade" data-g="bien">Bien</button>
-                 </div>`
-              : `<button class="mic-btn ${listening ? "on" : ""}" data-act="${listening ? "d-stop" : "d-listen"}" aria-label="${listening ? "Detener" : "Decir la palabra"}">${ICON_MIC}</button>
-                 <div class="dr-heard" id="dr-heard">${listening ? "Escuchando…" : "Toca el micrófono y di la palabra"}</div>
-                 ${listening ? "" : `<button class="link-btn" data-act="d-dontknow">No me la sé</button>`}`
+            s.typeOnly
+              ? ""
+              : `<button class="mic-btn ${listening ? "on" : ""}" data-act="${listening ? "d-stop" : "d-listen-meaning"}" aria-label="${listening ? "Detener" : "Explicar el significado"}">${ICON_MIC}</button>
+                 <div class="dr-heard" id="dr-heard">${listening ? "Escuchando… toca para terminar" : "Toca el micrófono y explícalo"}</div>`
           }
+          ${
+            listening
+              ? ""
+              : `<form class="mean-form" id="mean-form">
+                   <input name="answer" autocomplete="off" placeholder="…o escríbelo aquí" ${s.typeOnly ? "autofocus" : ""} />
+                   <button class="btn" type="submit">Comprobar</button>
+                 </form>
+                 <button class="link-btn" data-act="d-mean-dontknow">No sé qué significa</button>`
+          }
+        </section>`;
+    } else if (s.phase === "confirm") {
+      body = `
+        <section class="card dr-card">
+          ${steps(2)}${head}
+          <div class="confirm-box">
+            <div class="cb-row"><span class="label">Tu respuesta</span><p>“${esc(s.meaning.answer)}”</p></div>
+            <div class="cb-row"><span class="label">Significado</span><p class="cb-mean">${esc(es)}</p></div>
+            <div class="cb-row"><span class="label">Ejemplo</span><p><i>“${esc(ex)}”</i></p></div>
+          </div>
+          <div class="dr-q small">¿Quiere decir lo mismo?</div>
+          <p class="muted small">No coincidió palabra por palabra. Si lo entendiste aunque lo dijeras diferente, marca “Sí”.</p>
+          <div class="self-grades">
+            <button class="g-mal" data-act="d-mean" data-g="mal">No</button>
+            <button class="g-regular" data-act="d-mean" data-g="regular">Más o menos</button>
+            <button class="g-bien" data-act="d-mean" data-g="bien">Sí, lo entendí</button>
+          </div>
         </section>`;
     } else {
       const r = s.result;
-      const label = { bien: "¡Bien dicho!", regular: "Más o menos", mal: "Hay que practicarla" }[r.grade];
+      const label = { bien: "¡Muy bien!", regular: "Más o menos", mal: "Hay que practicarla" }[r.grade];
+      const fixes = (kind, cur) =>
+        ["bien", "regular", "mal"]
+          .filter((g) => g !== cur)
+          .map((g) => `<button class="link-btn" data-act="d-fix-${kind}" data-g="${g}">${{ bien: "bien", regular: "más o menos", mal: "mal" }[g]}</button>`)
+          .join("");
       body = `
         <section class="card dr-card result r-${r.grade}">
           <div class="dr-verdict">${label}</div>
-          ${r.heard ? `<div class="dr-heard-final">Escuché: “${esc(r.heard)}”</div>` : ""}
+          <div class="dr-parts">
+            <div><span>Pronunciación</span><b>${badge(s.pron.grade)}</b>${s.pron.heard ? `<small>Escuché “${esc(s.pron.heard)}”</small>` : ""}</div>
+            <div><span>Significado</span><b>${badge(s.meaning.grade)}</b>${s.meaning.answer ? `<small>Dijiste “${esc(s.meaning.answer)}”</small>` : ""}</div>
+          </div>
           <div class="dr-word small">${esc(word)}</div>
           <div class="dr-ipa">${esc(ipa)}</div>
           <div class="dr-say">
@@ -535,16 +703,23 @@ export function createDrill(ctx) {
             <button class="icon-btn" data-act="d-speak-ex" aria-label="Escuchar ejemplo">${ICON_SPEAK}</button>
           </div>
           <p class="muted small">${nextLabel(r.patch)}</p>
-          <div class="dr-fix">¿Calificación incorrecta?
-            ${["bien", "regular", "mal"]
-              .filter((g) => g !== r.grade)
-              .map((g) => `<button class="link-btn" data-act="d-fix" data-g="${g}">${{ bien: "Fue bien", regular: "Fue más o menos", mal: "Fue mal" }[g]}</button>`)
-              .join("")}
-          </div>
+          <div class="dr-fix">Corregir pronunciación: ${fixes("pron", s.pron.grade)}</div>
+          <div class="dr-fix">Corregir significado: ${fixes("mean", s.meaning.grade)}</div>
           <button class="btn primary block big-start" data-act="d-next">Siguiente palabra →</button>
         </section>`;
     }
     return top + body;
+  }
+
+  // El formulario de "escríbelo" no pasa por data-act
+  function bind(root) {
+    const f = root.querySelector("#mean-form");
+    f?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const v = f.answer.value.trim();
+      if (!v) return toast("Escribe qué significa, o toca “No sé qué significa”.");
+      evaluateMeaning(v);
+    });
   }
 
   async function makeTask() {
@@ -575,15 +750,31 @@ export function createDrill(ctx) {
       case "d-end":
         return endSession();
       case "d-listen":
-        return startListening();
+        return startPron();
+      case "d-listen-meaning":
+        return startMeaning();
       case "d-stop":
         return stopListening();
       case "d-dontknow":
-        return applyGrade("mal", "");
-      case "d-grade":
-        return applyGrade(el.dataset.g, "");
-      case "d-fix":
-        return applyGrade(el.dataset.g, null, { override: true });
+        s.pron = { grade: "mal", heard: "" };
+        s.meaning = { grade: "mal", answer: "" };
+        return finish();
+      case "d-self-pron":
+        s.pron = { grade: el.dataset.g, heard: "" };
+        s.phase = "meaning";
+        return ctx.rerender();
+      case "d-mean-dontknow":
+        s.meaning = { grade: "mal", answer: "" };
+        return finish();
+      case "d-mean":
+        s.meaning.grade = el.dataset.g;
+        return finish();
+      case "d-fix-pron":
+        s.pron.grade = el.dataset.g;
+        return finish({ override: true });
+      case "d-fix-mean":
+        s.meaning.grade = el.dataset.g;
+        return finish({ override: true });
       case "d-next":
         return next();
       case "d-speak":
@@ -601,6 +792,7 @@ export function createDrill(ctx) {
     load,
     reset,
     render,
+    bind,
     handle,
     stats,
     active: () => !!d.s,

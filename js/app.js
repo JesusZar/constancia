@@ -331,7 +331,10 @@ function renderIdioma() {
       <button class="${state.idiomaTab === "palabras" ? "on" : ""}" data-act="idioma-tab" data-tab="palabras">📚 Palabras${due ? ` <i class="pill">${due}</i>` : ""}</button>
     </div>
     ${state.idiomaTab === "voz" ? voice.render() : palabras()}`;
-  if (state.idiomaTab === "palabras") vocab.bind($app);
+  if (state.idiomaTab === "palabras") {
+    vocab.bind($app);
+    drill.bind($app);
+  }
 }
 
 // ---------------------------------------------------------------

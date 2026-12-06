@@ -702,3 +702,20 @@ dialog h2 { font-size: 20px; margin-bottom: 16px; }
 .g-mal { background: var(--danger); }
 .celebrate { text-align: center; }
 .cel-emoji { font-size: 56px; }
+.dr-steps { display: flex; gap: 6px; font-size: 12px; font-weight: 700; }
+.dr-steps span { padding: 3px 10px; border-radius: 99px; background: var(--bg); color: var(--ink-2); }
+.dr-steps span.on { background: var(--idioma); color: #fff; }
+.dr-steps span.done { background: var(--idioma-soft); color: var(--idioma); }
+.pron-line { font-size: 14px; color: var(--ink-2); }
+.pron-line b { color: var(--ink); }
+.dr-q { font-size: 24px; font-weight: 800; margin-top: 4px; }
+.dr-q.small { font-size: 19px; }
+.mean-form { display: flex; gap: 8px; width: 100%; }
+.mean-form input { flex: 1; min-width: 0; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); font-size: 16px; color: var(--ink); }
+.confirm-box { width: 100%; text-align: left; background: var(--bg); border-radius: 14px; padding: 10px 14px; display: grid; gap: 8px; }
+.cb-row p { margin: 2px 0 0; font-size: 16px; }
+.cb-mean { font-weight: 700; font-size: 18px !important; }
+.dr-parts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+.dr-parts div { background: var(--card); border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; text-align: left; }
+.dr-parts span { font-size: 11px; color: var(--ink-2); font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+.dr-parts small { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
