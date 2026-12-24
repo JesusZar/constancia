@@ -9,6 +9,9 @@ App personal de hábitos para aprender idiomas y lograr un cambio físico: tarea
 - Sincroniza entre iPhone y computadora con Supabase. Sin configurar, funciona en **modo demo** (solo en el dispositivo).
 - Instalable como app (PWA), modo oscuro automático.
 
+## Ensayar guiones
+En **Idioma → Voz → Mi guion** puedes pegar un guion en español, leerlo mientras grabas (hasta 5 minutos) y ver duración, palabras por minuto y muletillas. El guion se queda en ese dispositivo y el audio del ensayo no se guarda.
+
 ## Estructura
 ```
 index.html            pantalla principal

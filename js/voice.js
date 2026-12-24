@@ -1,5 +1,6 @@
 // Fase 2 — Voz: grabaciones de 1 minuto, tema del día, lectura mensual,
 // historial y comparación "primera vs más reciente".
+// También "Mi guion": ensayar un guion propio en español (no se guarda el audio).
 import { ymd, parseYmd } from "./streaks.js";
 import { langCode } from "./vocab.js";
 
@@ -12,19 +13,48 @@ const FILLERS = {
   de: ["äh", "ähm", "also", "halt", "quasi"],
   it: ["ehm", "cioè", "tipo", "allora"],
 };
+function countFillers(text, lang) {
+  const out = {};
+  for (const f of FILLERS[lang] || FILLERS.en) {
+    const m = text.toLowerCase().match(new RegExp(`(^|[^\\p{L}])${f.replace(/ /g, "\\s+")}(?=$|[^\\p{L}])`, "giu"));
+    if (m) out[f] = m.length;
+  }
+  return out;
+}
+const countWords = (text) => text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+
 export function speechStats(rec, language) {
   const text = (rec.transcript || "").toLowerCase();
   if (!text.trim()) return null;
   const words = rec.word_count ?? text.split(/\s+/).filter(Boolean).length;
   const wpm = rec.duration_sec ? Math.round((words / rec.duration_sec) * 60) : 0;
-  const list = FILLERS[langCode(language).slice(0, 2)] || FILLERS.en;
-  let fillers = 0;
-  for (const f of list) {
-    const m = text.match(new RegExp(`(^|[^\\p{L}])${f.replace(/ /g, "\\s+")}(?=$|[^\\p{L}])`, "giu"));
-    if (m) fillers += m.length;
-  }
+  const found = countFillers(text, langCode(language).slice(0, 2));
+  const fillers = Object.values(found).reduce((a, b) => a + b, 0);
   return { words, wpm, fillers };
 }
+
+// Resultados de un ensayo. Palabras como "este" o "bueno" pueden ser parte del
+// guion, así que solo cuentan como muletilla las veces que se dijeron de más.
+export function rehearsalStats({ script, transcript, duration }) {
+  const perMin = (n) => (duration ? Math.round((n / duration) * 60) : 0);
+  const scriptWords = countWords(script);
+  if (!transcript?.trim()) return { heard: false, scriptWords, wpm: perMin(scriptWords) };
+  const written = countFillers(script, "es");
+  const extra = Object.entries(countFillers(transcript, "es"))
+    .map(([word, n]) => ({ word, n: n - (written[word] || 0) }))
+    .filter((f) => f.n > 0)
+    .sort((a, b) => b.n - a.n);
+  const words = countWords(transcript);
+  return {
+    heard: true,
+    scriptWords,
+    words,
+    wpm: perMin(words),
+    fillers: extra.reduce((a, f) => a + f.n, 0),
+    extra,
+  };
+}
+
 const transcribeOn = () => {
   try {
     return localStorage.getItem("constancia-transcribe") !== "0";
@@ -34,6 +64,9 @@ const transcribeOn = () => {
 };
 
 const MAX_SEC = 60;
+const SCRIPT_MAX_SEC = 300; // los guiones pueden durar más que la práctica de 1 minuto
+const SCRIPT_MAX_CHARS = 4000;
+const SCRIPT_LANG = "es-MX";
 const MIN_SEC = 3;
 const METER_BARS = 32;
 
@@ -135,6 +168,7 @@ export function createVoice(ctx) {
     rec: null, // { status: 'recording' | 'preview' | 'saving', ... }
     playingId: null,
     compareKind: "lectura",
+    script: { uid: null, text: "" },
   };
 
   const player = new Audio();
@@ -187,6 +221,53 @@ export function createVoice(ctx) {
   }
 
   // ---------------------------------------------------------------
+  // Mi guion (se guarda solo en este dispositivo, por usuario)
+  // ---------------------------------------------------------------
+  const scriptKey = () => `constancia-guion-${state.user?.id ?? "demo"}`;
+
+  function getScript() {
+    const key = scriptKey();
+    if (v.script.uid !== key) {
+      let text = "";
+      try {
+        text = localStorage.getItem(key) || "";
+      } catch {
+        /* sin almacenamiento */
+      }
+      v.script = { uid: key, text };
+    }
+    return v.script.text;
+  }
+
+  function openScript() {
+    ctx.openSheet(`
+      <form id="script-form">
+        <h2>Mi guion</h2>
+        <label class="field"><span>Pega o escribe tu guion <small>(en español)</small></span>
+          <textarea name="script" rows="10" maxlength="${SCRIPT_MAX_CHARS}" placeholder="Ej. ¿Por qué un motor eléctrico gira? Hoy te lo explico con un imán y un pedazo de cable…">${esc(getScript())}</textarea></label>
+        <div class="dlg-actions">
+          <span class="spacer"></span>
+          <button type="button" class="btn" data-sheet="close">Cancelar</button>
+          <button type="submit" class="btn primary">Guardar</button>
+        </div>
+      </form>`);
+    const f = document.getElementById("script-form");
+    f.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = f.script.value.trim();
+      const key = scriptKey();
+      v.script = { uid: key, text };
+      try {
+        localStorage.setItem(key, text);
+      } catch {
+        toast("Tu guion se perderá al cerrar la app: no hay espacio en este dispositivo.", 5000);
+      }
+      ctx.closeSheet();
+      ctx.rerender();
+    });
+  }
+
+  // ---------------------------------------------------------------
   // Grabación
   // ---------------------------------------------------------------
   async function startRecording() {
@@ -197,6 +278,10 @@ export function createVoice(ctx) {
     }
     if (v.mode === "lectura" && !state.settings.reading_text) {
       openSettings();
+      return;
+    }
+    if (v.mode === "guion" && !getScript()) {
+      openScript();
       return;
     }
     player.pause();
@@ -245,6 +330,8 @@ export function createVoice(ctx) {
       analyser,
       t0: performance.now(),
       kind: v.mode,
+      maxSec: v.mode === "guion" ? SCRIPT_MAX_SEC : MAX_SEC,
+      script: v.mode === "guion" ? getScript() : null,
       topic: v.mode === "libre" ? topicFor(ymd()) : (state.settings.reading_text || "").slice(0, 300),
       levels: Array(METER_BARS).fill(0),
       raf: 0,
@@ -266,18 +353,31 @@ export function createVoice(ctx) {
       }
       const mime = (mr.mimeType || mimeType || "audio/mp4").split(";")[0];
       const blob = new Blob(chunks, { type: mime });
-      rec.duration = Math.min(rec.duration ?? (performance.now() - rec.t0) / 1000, MAX_SEC);
+      rec.duration = Math.min(rec.duration ?? (performance.now() - rec.t0) / 1000, rec.maxSec);
       Object.assign(rec, { status: "preview", blob, mime, url: URL.createObjectURL(blob) });
       ctx.rerender();
       finishRecognition(rec).then(() => {
-        if (v.rec === rec && rec.transcript) ctx.rerender();
+        rec.heardDone = true;
+        if (v.rec === rec && (rec.transcript || rec.kind === "guion")) ctx.rerender();
       });
     };
 
     mr.start(1000);
     startRecognition(rec);
+    if (rec.kind === "guion") keepAwake(rec);
     ctx.rerender();
     tick();
+  }
+
+  // Un guion largo da tiempo a que el teléfono apague la pantalla mientras lees.
+  async function keepAwake(rec) {
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      if (rec.status === "recording" && v.rec === rec) rec.wakeLock = lock;
+      else lock.release();
+    } catch {
+      /* no disponible */
+    }
   }
 
   // Transcripción en vivo con el reconocimiento de voz del sistema (gratis).
@@ -288,7 +388,7 @@ export function createVoice(ctx) {
     if (!SR || !transcribeOn()) return;
     try {
       const r = new SR();
-      r.lang = langCode(state.settings?.language);
+      r.lang = rec.kind === "guion" ? SCRIPT_LANG : langCode(state.settings?.language);
       r.continuous = true;
       r.interimResults = true;
       r.onresult = (e) => {
@@ -341,14 +441,14 @@ export function createVoice(ctx) {
     const rec = v.rec;
     if (!rec || rec.status !== "recording") return;
     const el = (performance.now() - rec.t0) / 1000;
-    if (el >= MAX_SEC) {
+    if (el >= rec.maxSec) {
       stopRecording();
       return;
     }
     const time = document.getElementById("rec-time");
-    if (time) time.textContent = `${fmtDur(el)} / 1:00`;
+    if (time) time.textContent = `${fmtDur(el)} / ${fmtDur(rec.maxSec)}`;
     const ring = document.getElementById("rec-ring");
-    if (ring) ring.style.strokeDashoffset = String(339.3 * (1 - el / MAX_SEC));
+    if (ring) ring.style.strokeDashoffset = String(339.3 * (1 - el / rec.maxSec));
 
     if (rec.analyser) {
       const buf = new Uint8Array(rec.analyser.fftSize);
@@ -381,6 +481,7 @@ export function createVoice(ctx) {
   function cleanupStream(rec) {
     cancelAnimationFrame(rec.raf);
     rec.stream?.getTracks().forEach((t) => t.stop());
+    rec.wakeLock?.release().catch(() => {});
     try {
       rec.ac?.close();
     } catch {
@@ -522,8 +623,7 @@ export function createVoice(ctx) {
       </header>
 
       ${recorderCard(today, lang, todays.length, readingDone)}
-      ${compareCard()}
-      ${historyList()}
+      ${v.mode === "guion" ? "" : compareCard() + historyList()}
     `;
   }
 
@@ -533,9 +633,10 @@ export function createVoice(ctx) {
     const locked = !!r; // no cambiar de modo mientras grabas o revisas
 
     const seg = `
-      <div class="seg v-seg">
+      <div class="seg v-seg three">
         <button class="${v.mode === "libre" ? "on" : ""}" data-act="v-mode" data-mode="libre" ${locked ? "disabled" : ""}>Tema libre</button>
         <button class="${v.mode === "lectura" ? "on" : ""}" data-act="v-mode" data-mode="lectura" ${locked ? "disabled" : ""}>Lectura del mes</button>
+        <button class="${v.mode === "guion" ? "on" : ""}" data-act="v-mode" data-mode="guion" ${locked ? "disabled" : ""}>Mi guion</button>
       </div>`;
 
     let prompt;
@@ -548,6 +649,8 @@ export function createVoice(ctx) {
           <div class="v-sub">Habla en ${esc(lang)} durante 1 minuto.</div>
           ${!locked ? `<button class="link-btn" data-act="v-next-topic">↻ Otro tema</button>` : ""}
         </div>`;
+    } else if (v.mode === "guion") {
+      prompt = scriptPrompt(r);
     } else if (!state.settings.reading_text) {
       prompt = `
         <div class="v-topic">
@@ -579,17 +682,23 @@ export function createVoice(ctx) {
           </button>
           ${
             recording
-              ? `<div class="rec-time" id="rec-time">0:00 / 1:00</div>
+              ? `<div class="rec-time" id="rec-time">0:00 / ${fmtDur(r.maxSec)}</div>
                  <div class="meter" id="meter">${"<i></i>".repeat(METER_BARS)}</div>
                  ${r.recognizer ? `<div class="live-text" id="live-text">Escuchando…</div>` : ""}
                  <button class="link-btn" data-act="v-cancel">Cancelar</button>`
               : `<div class="rec-hint">${
-                  countToday
+                  v.mode === "guion"
+                    ? getScript()
+                      ? "Toca para grabar y lee tu guion · hasta 5 minutos"
+                      : "Primero agrega tu guion"
+                    : countToday
                     ? `✔ Hoy ya grabaste ${countToday === 1 ? "un audio" : countToday + " audios"}. Puedes grabar otro.`
                     : "Toca para grabar · se detiene sola al minuto"
                 }</div>`
           }
         </div>`;
+    } else if (r.kind === "guion") {
+      action = scriptResults(r);
     } else {
       const saving = r.status === "saving";
       action = `
@@ -610,6 +719,66 @@ export function createVoice(ctx) {
     }
 
     return `<section class="card v-card">${seg}${prompt}${action}</section>`;
+  }
+
+  function scriptPrompt(r) {
+    const text = r ? r.script : getScript();
+    if (!text) {
+      return `
+        <div class="v-topic">
+          <div class="label">Mi guion</div>
+          <p class="muted">Pega el guion de tu próximo video, léelo en voz alta y mira tu ritmo y tus muletillas en español.</p>
+          <button class="btn primary" data-act="v-script">Agregar mi guion</button>
+        </div>`;
+    }
+    const n = countWords(text);
+    return `
+      <div class="v-topic">
+        <div class="label">Mi guion · ${n} ${n === 1 ? "palabra" : "palabras"}</div>
+        <div class="v-reading ${r?.status === "recording" ? "script-live" : ""}" tabindex="0">${esc(text)}</div>
+        ${!r ? `<button class="link-btn" data-act="v-script">Editar guion</button>` : ""}
+      </div>`;
+  }
+
+  function scriptResults(r) {
+    const waiting = r.recognizer && !r.heardDone;
+    const st = rehearsalStats(r);
+    const cell = (value, label) => `<div><b>${value}</b><span>${label}</span></div>`;
+    let detail;
+    if (waiting) {
+      detail = `<p class="muted small">Transcribiendo…</p>`;
+    } else if (st.heard) {
+      detail = `
+        <p class="muted small">Se escucharon ${st.words} palabras; tu guion tiene ${st.scriptWords}.${
+          st.extra.length
+            ? ` Muletillas que no están en el guion: ${st.extra.map((f) => `«${esc(f.word)}» ×${f.n}`).join(", ")}.`
+            : ""
+        }</p>
+        <details class="tr-details"><summary>Ver transcripción</summary><p>${esc(r.transcript)}</p></details>`;
+    } else {
+      detail = `<p class="muted small">No hubo transcripción, así que no se contaron muletillas. El ritmo es un estimado: supone que leíste el guion completo. ${
+        transcribeOn()
+          ? "La transcripción funciona en Chrome y en Safari, si el navegador lo permite."
+          : "Activa «Transcribir mientras grabo» en Ajustes."
+      }</p>`;
+    }
+    return `
+      <div class="v-preview">
+        <div class="label">Resultados del ensayo</div>
+        <div class="script-stats">
+          ${cell(fmtDur(r.duration), "duración")}
+          ${cell(waiting ? "…" : (st.heard ? "" : "~") + st.wpm, "palabras por minuto")}
+          ${cell(waiting ? "…" : st.heard ? st.fillers : "–", st.fillers === 1 ? "muletilla" : "muletillas")}
+        </div>
+        ${detail}
+        <audio controls src="${r.url}" preload="auto"></audio>
+        <p class="muted small">Este audio no se guarda en tu historial de idiomas.</p>
+        <div class="v-actions">
+          <button class="btn" data-act="v-script-edit">Editar guion</button>
+          <button class="btn primary" data-act="v-script-again">Ensayar otra vez</button>
+        </div>
+        <button class="link-btn" data-act="v-discard">Terminar</button>
+      </div>`;
   }
 
   function compareCard() {
@@ -727,6 +896,14 @@ export function createVoice(ctx) {
         return savePreview();
       case "v-discard":
         return discardPreview();
+      case "v-script":
+        return openScript();
+      case "v-script-edit":
+        discardPreview();
+        return openScript();
+      case "v-script-again":
+        discardPreview();
+        return startRecording();
       case "v-play":
         return play(el.dataset.id);
       case "v-delete":
