@@ -1,7 +1,7 @@
 // Service worker: abre la app sin conexión y recibe recordatorios.
 // Estrategia "red primero": con internet siempre obtienes la versión más nueva;
 // sin internet usa la copia guardada.
-const CACHE = "constancia-v6";
+const CACHE = "constancia-v7";
 const SHELL = [
   "./",
   "index.html",
